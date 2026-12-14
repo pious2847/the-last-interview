@@ -191,6 +191,17 @@ Three things will silently fail a submission. Full checklist in
   once at boot through a `num()` helper. Doing arithmetic on the raw value
   silently concatenates — `'700' + 0.27` is `"7000.27"`, an eleven-minute
   pause instead of 700ms, and the symptom looks like a hang rather than a bug.
+- **The docs lie about rate limits.** Groq advertises 10 requests/minute; its
+  headers say **100 per hour**. Sizing a limiter to the documented number made
+  every turn pay a silence for a cap that didn't exist. The limiter now reads
+  `x-ratelimit-*` off the response and paces to that.
+- **A duration regex is a trap.** `/([\d.]+)(h|m|s|ms)/` parses `"870ms"` as
+  870 *minutes*, because `m` is tried before `ms`. That turned a sub-second
+  refill into a fourteen-hour one and froze the gate. Put `ms` first.
+- **The model's output is not the caller's transcript.** Truncated replies
+  were being stored raw, so the next prompt believed Marlow had already said
+  sentences he never said — and he said them again. History now records what
+  was actually spoken.
 
 ---
 
@@ -217,6 +228,10 @@ Failover is automatic and ordered: **groq → gemini → openai**. If a provider
 errors or times out, the next one answers. If all fail, Marlow says
 *"...Sorry. The line is poor tonight."* — the call never breaks.
 
+And if the daily quota is gone entirely, the call still isn't over: Marlow
+switches to a hand-written offline script — a few lines per beat, in his own
+voice — so the story reaches its ending instead of stalling on an apology.
+
 Check latency before you commit:
 
 ```bash
@@ -225,8 +240,11 @@ npm run test:llm
 
 Under 700ms is great. Over 1200ms and the caller will feel the pause.
 
-> **Note:** Groq's free tier caps tokens per minute. A long, chatty call can hit
-> it. That's why the fallback exists, and why the prompt keeps replies short.
+> **Note on limits.** Groq's free tier is **100 requests per day** and an
+> **8000-token window** that refills in about five seconds — read off the
+> `x-ratelimit-*` headers, not the docs, which for a long time disagreed. On a
+> paid tier the latency numbers improve immediately; raise `LLM_RPM_LIMIT` and
+> drop `LLM_TURN_TOKENS` in `.env`.
 
 ---
 
@@ -266,7 +284,7 @@ Call the number. Marlow answers.
 ### Test without a phone
 
 ```bash
-npm run test:call                        # the gentle path, 8 turns
+npm run test:call                        # the gentle path, 12 turns
 node scripts/wstest.mjs --script=hostile # the low-trust path, 5 turns
 ```
 

@@ -61,15 +61,24 @@ and we control the story state that makes each utterance different.
    { "type": "text", "token": "", "last": true }
    Twilio now listens for the caller.
 
-⑦ WE EXTRACT MEMORIES (in parallel, off the critical path)
-   Separate LLM call → {"remember": ["father was a sailor", ...]}
-   Stored in session.logbook, re-injected from step ④ onward.
+⑦ WE EXTRACT MEMORIES (inline, off the critical path)
+   The same reply carries `[[m:fact]]` tags after the spoken line. They are
+   stripped before TTS by the stream loop and stored in session.logbook, then
+   re-injected from step ④ onward. A separate extraction call runs only when
+   the inline tags produced nothing.
 ```
 
-Step ⑦ is deliberately a **separate** LLM call. Asking one model to be Marlow
-*and* emit structured JSON at once makes it drop character exactly when the
-drama peaks — the worst possible moment to fail. Two cheap calls beat one
-brittle one.
+Memory used to be a **second LLM call per turn** — and that is what made long
+calls impossible on the free tier. Measured, Groq allows 100 requests per
+*hour* and an 8000-token window per turn; a second call doubles the cost of
+every turn for a fact that may not exist. So the reply now carries its own
+bookkeeping: `[[m:father was a sailor]]` rides on the same response, is cut
+out before the audio leaves the server, and never reaches the caller.
+
+The risk is the model confusing bookkeeping with dialogue — an earlier version
+had Marlow answer a caller's "my father was a sailor" with *his own* memory
+line. The rule now says plainly that the tag is not part of the answer, and
+records what the caller said.
 
 ---
 
