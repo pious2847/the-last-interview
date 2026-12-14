@@ -119,23 +119,30 @@ if (sid && token && !sid.includes('XXXX')) {
   }
 }
 
-// Webhook reachability
+// Webhook reachability. Hosted apps are gated by a share code, so the same
+// query string Twilio uses must be sent here or a healthy service looks down.
+const accessQuery = (process.env.WEBHOOK_QUERY || '').replace(/^\?/, '');
+const healthUrl = `https://${host}/health${accessQuery ? `?${accessQuery}` : ''}`;
 if (host && failures === 0) {
-  console.log('\n── Tunnel reachability ──\n');
+  console.log('\n── Webhook reachability ──\n');
   try {
-    const res = await fetch(`https://${host}/health`, { signal: AbortSignal.timeout(6000) });
+    const res = await fetch(healthUrl, { signal: AbortSignal.timeout(6000) });
     const body = await res.json();
-    ok(`https://${host}/health reachable — ${JSON.stringify(body)}`);
+    ok(`${healthUrl} reachable — ${JSON.stringify(body)}`);
   } catch (err) {
-    warn(`Cannot reach https://${host}/health yet`);
-    dim('Expected if the server or ngrok tunnel is not running. Start both, then re-run.');
+    warn(`Cannot reach ${healthUrl} yet`);
+    dim('Expected if the hosted service is cold-starting, or the local server/tunnel is not running.');
   }
 }
 
 console.log('');
 if (failures === 0) {
-  console.log(`${GREEN}Ready to call.${OFF} npm start, then in another terminal:`);
-  console.log(`  ngrok http --domain=${host} 3000\n`);
+  if (/apps\.workbuddy\.host$/.test(host)) {
+    console.log(`${GREEN}Ready to call.${OFF} Hosted service is live; Twilio webhook is already pointed at it.\n`);
+  } else {
+    console.log(`${GREEN}Ready to call.${OFF} npm start, then in another terminal:`);
+    console.log(`  ngrok http --domain=${host} 3000\n`);
+  }
 } else {
   console.log(`${RED}${failures} problem(s) to fix.${OFF}\n`);
   process.exitCode = 1;
