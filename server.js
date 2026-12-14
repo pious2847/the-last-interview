@@ -646,22 +646,24 @@ const xmlEscape = (s) =>
 
 /** Twilio hits this when the call connects. Returns TwiML that hands audio to Conversation Relay. */
 app.post('/twiml', (req, res) => {
-  // Always use the configured public hostname. A hosted reverse proxy reports
-  // its own internal name in the Host header, so deriving the URL from the
-  // request produces an unreachable "wss://cubebox-/ws".
-  const incoming = req.get('host') || '';
-  const configured = HOSTNAME && !/^(localhost|127\.0\.0\.1)(:|$)/i.test(HOSTNAME)
-    ? HOSTNAME
-    : '';
-  const publicHost = configured || incoming;
+  // Hosted deployments sit behind a proxy that rewrites Host to an internal
+  // name and sets its own HOSTNAME env var. The public origin arrives in
+  // x-wb-base-url, which also carries the share code. Fall back to the
+  // configured HOSTNAME for ngrok / local development.
+  let publicHost = HOSTNAME;
+  let code = req.query.sharecode || req.get('x-wb-share-code') || '';
+  const wbBase = req.get('x-wb-base-url');
+  if (wbBase) {
+    try {
+      const u = new URL(wbBase);
+      if (u.host) publicHost = u.host;
+      code = u.searchParams.get('sharecode') || code;
+    } catch {}
+  }
 
-  // Hosted previews gate every request with a share code. Twilio will send it
-  // as a query parameter on /twiml; both the WebSocket and the Connect action
-  // need to carry it or the call gets a 403 the moment Relay connects.
-  const code = req.query.sharecode;
-  const accessQuery = typeof code === 'string' && code
-    ? `?sharecode=${encodeURIComponent(code)}`
-    : '';
+  // Both the WebSocket and the Connect action need the share code, or Relay
+  // gets a 403 the moment it tries to open /ws.
+  const accessQuery = code ? `?sharecode=${encodeURIComponent(code)}` : '';
 
   const wssUrl = `wss://${publicHost}/ws${accessQuery}`;
   const twiml = `<?xml version="1.0" encoding="UTF-8"?>
