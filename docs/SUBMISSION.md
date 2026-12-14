@@ -168,6 +168,9 @@ https://www.youtube.com/watch?v=<your-video-id>
 
 ```
 Phone number: (888) 396-1278
+
+Hosted trigger (fallback if the number cannot be reached):
+https://wbapp-q91eigu56nlu43vkvqhisj.apps.workbuddy.host/?sharecode=GPULGM3LIE
 ```
 
 > ⚠️ **BLOCKER — must be fixed before submitting.**
@@ -184,12 +187,13 @@ Phone number: (888) 396-1278
 > Either way: **test by dialing from an external phone before you submit.**
 > This is the one submission item that fails silently and fatally.
 >
-> **Also required:** the tunnel must be a *stable* host. The current
-> `svelte-unannihilable-gibson.ngrok-free.dev` is an ngrok free domain —
-> it works, but it dies when the process stops. If the judge dials while
-> your server is down, the call goes to voicemail. Deploy to a permanent
-> host (Railway, Fly.io, Render, or a VPS) before you submit, and point the
-> webhook there.
+> **Hosting is done.** The service is deployed permanently and the Twilio
+> webhook points at it. The share code is carried through the TwiML WebSocket
+> URL by the server, so Relay can connect. The old ngrok domain is no longer
+> used for calls.
+>
+> This does NOT fix the trial-account blocker: a hosted URL only helps if the
+> brief's "hosted trigger" option is accepted. Upgrade Twilio anyway.
 
 ---
 

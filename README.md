@@ -117,6 +117,7 @@ an NPC from a chatbot with a costume.
 | Multi-provider LLM failover (Groq → Gemini → OpenAI) | ✅ wired; only Groq key configured |
 | Offline script when the daily quota is gone | ✅ working |
 | Voice casting | ⬜ needs a real 71-year-old gravelly voice (`npm run voices`, requires an ElevenLabs key) |
+| Permanent hosted deployment | ✅ deployed; Twilio webhook points at it |
 | Public GitHub repo + license | ⬜ not yet pushed |
 | Demo video | ⬜ not yet recorded |
 

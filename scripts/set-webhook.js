@@ -15,7 +15,11 @@ if (!sid || !token) { console.error('Missing Twilio credentials.'); process.exit
 
 const client = twilio(sid, token);
 const base = `https://${host}`;
-const twimlUrl = `${base}/twiml`;
+// Hosted apps gate access with a share code. Twilio must include it on every
+// callback or the request is rejected before it reaches the server.
+const query = (process.env.WEBHOOK_QUERY || '').replace(/^\?/, '');
+const suffix = query ? `?${query}` : '';
+const twimlUrl = `${base}/twiml${suffix}`;
 
 const numbers = await client.incomingPhoneNumbers.list({ limit: 20 });
 if (!numbers.length) { console.error('No numbers on this account.'); process.exit(1); }
@@ -26,7 +30,7 @@ for (const n of numbers) {
     voiceMethod: 'POST',
     voiceFallbackUrl: twimlUrl,
     voiceFallbackMethod: 'POST',
-    statusCallback: `${base}/call-status`,
+    statusCallback: `${base}/call-status${suffix}`,
     statusCallbackMethod: 'POST',
   });
   console.log(`✓ ${updated.phoneNumber}`);
