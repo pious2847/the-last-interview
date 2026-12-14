@@ -194,6 +194,29 @@ https://wbapp-q91eigu56nlu43vkvqhisj.apps.workbuddy.host/?sharecode=GPULGM3LIE
 > This does NOT fix the trial-account blocker: a hosted URL only helps if the
 > brief's "hosted trigger" option is accepted. Upgrade Twilio anyway.
 
+### Account status — verified in the console on 2026-12-14
+
+- **Twilio billing type: Trial.** Balance $8.82; current month spend $2.61.
+  The console states calls can only be made to **verified phone numbers**. One
+  verified caller ID exists: `+233 59 988 0977`. A judge's number is not on
+  that list, so inbound calls from judges will not connect until the account
+  is upgraded.
+- **Upgrade needs you.** The flow asks for a valid ID, personal/business
+  details, Tax ID and a credit card. It cannot be completed from the code
+  side. Once upgraded, dial `(888) 396-1278` from an unregistered phone to
+  confirm inbound works.
+- **Hackathon credit: approved, not redeemed.** Devpost Credits first asked
+  for Didit identity verification (profile name must match the government ID
+  exactly, 3 attempts), then sent a $25 USD promo code on 2026-12-11. The code
+  is in that email; it expires **2027-01-25 at 5pm PT**. The redemption tab
+  ("Add more funds → Redeem promo code") is not available on a trial account,
+  so redeem it after upgrading.
+- **Toll-free verification: in progress.** Twilio received the request for
+  `+18883961278` on 2026-12-09 and says review takes up to 7 days (≈2026-12-16).
+  The email explicitly says **no further action is required**; a result email
+  will arrive. It governs SMS/MMS on the number, not the inbound voice path.
+- **No rejection email exists** in the inbox as of 2026-12-14.
+
 ---
 
 ## 6. Architecture write-up (optional)
