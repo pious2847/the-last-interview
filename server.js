@@ -142,10 +142,12 @@ const memoryLimiter = createLimiter({
   name: 'memory',
 });
 
-// When the daily request quota is gone, no amount of waiting helps. Once we
-// learn that, we stop trying the model entirely until the reset — every turn
-// would otherwise burn the full turn budget before timing out to dead air.
-let quotaExhaustedUntil = 0;
+// When a provider's daily request quota is gone, no amount of waiting helps.
+// Once we learn that we stop trying that provider until its reset — every
+// turn would otherwise burn the full turn budget before timing out to dead
+// air. Per-provider, because each vendor has its own daily allowance: Groq
+// running out says nothing about Gemini.
+const quotaExhaustedUntil = Object.create(null);
 
 // Within a call, tokens — not requests — are what run out. This paces turns
 // against the provider's own remaining-token headers when they're available.
@@ -260,9 +262,11 @@ async function streamReply(ws, messages, token, session) {
     let finishReason = '';
 
     try {
-      // If we already learned the daily quota is gone, don't queue at all —
-      // there is nothing to wait for. Fall straight to the offline script.
-      if (quotaExhaustedUntil > Date.now()) break;
+      // If this provider's daily quota is gone there is nothing to wait for —
+      // skip it entirely rather than parking the call for a reset that is
+      // hours away. Other providers keep their own quotas, so this is a
+      // per-provider check, not a global give-up.
+      if (quotaExhaustedUntil[p.name] > Date.now()) continue;
 
       // Two gates, in order of what actually bites:
       //   1. the hourly request cap — rarely hit, but catastrophic if it is
@@ -517,11 +521,11 @@ async function streamReply(ws, messages, token, session) {
 
         if (isDailyQuota) {
           console.warn(
-            `[llm] daily request quota exhausted (resets in ${Math.round(wait / 60000)}min) — ` +
-              'not waiting; switching to the offline script'
+            `[llm] ${p.name} daily request quota exhausted ` +
+              `(resets in ${Math.round(wait / 60000)}min) — skipping it, trying the next provider`
           );
-          quotaExhaustedUntil = Date.now() + wait;
-          break;
+          quotaExhaustedUntil[p.name] = Date.now() + wait;
+          continue;
         }
 
         console.warn(`[llm] rate limited — waiting ${wait || 1500}ms before failover`);
@@ -532,22 +536,24 @@ async function streamReply(ws, messages, token, session) {
 
   // Every provider failed or produced nothing. Never leave the caller in dead
   // air: say one plain line and close the turn properly.
-  //
-  // If the daily quota is gone, this is not a transient error — it will fail
-  // for every remaining turn of the call. So rather than bark "...Aye." twelve
-  // times, hand off to the offline script: short, in-character lines with no
-  // LLM behind them. The call survives, keeps its shape, and still ends on a
-  // trust-gated ending instead of a string of identical apologies.
   console.warn('[llm] no provider produced a usable reply:', lastErr?.message ?? 'empty output');
 
-  if (quotaExhaustedUntil > Date.now()) {
+  // If EVERY provider's daily quota is gone, this is not a transient error —
+  // it will fail for every remaining turn of the call. So rather than bark
+  // "...Aye." twelve times, hand off to the offline script: short, in-character
+  // lines with no LLM behind them. The call survives, keeps its shape, and
+  // still ends on a trust-gated ending instead of identical apologies.
+  const allExhausted =
+    providers.length > 0 && providers.every((p) => (quotaExhaustedUntil[p.name] ?? 0) > Date.now());
+
+  if (allExhausted) {
     // Per-beat, monotonic cursor. turnsInBeat resets when the beat advances,
     // which made the offline script repeat its opening line across a beat
     // boundary; a single global counter would instead skip the start of a
     // later beat.
     const key = session.beat;
     const at = (session.offlineCursor[key] = (session.offlineCursor[key] ?? -1) + 1);
-    const offline = offlineLine(session.beat, session.ending(), at);
+    const offline = offlineLine(session.beat, session.ending(), at, session.trust);
     sendText(ws, offline, false);
     sendText(ws, '', true);
     return { text: offline, provider: 'offline-script', firstTokenMs: null, fallback: true };

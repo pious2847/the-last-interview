@@ -419,12 +419,23 @@ const OFFLINE = {
     'I have been keeping it since eighty-six.',
     'Did you see a ship pass? It should have logged at two bells.',
   ],
-  2: [
-    'No. I do not think so.',
-    'The date is the date. I have the logbook open in front of me.',
-    'The light is all that matters. It turns every thirty seconds.',
-    'You hear the gears? That is the only sound out here.',
-  ],
+  2: {
+    // Beat 2 has two faces. If the caller has been kind, Marlow is just
+    // talking about the weather; if they've been cold, he pushes back on the
+    // date. Serving the wrong one makes him sound like he misheard.
+    warm: [
+      "Aye. It's the wind that carries.",
+      'The light is all that matters. It turns every thirty seconds.',
+      'You hear the gears? That is the only sound out here.',
+      'I have the logbook open in front of me. Two bells, it says.',
+    ],
+    cold: [
+      'No. I do not think so.',
+      'The date is the date. I have the logbook open in front of me.',
+      'The light is all that matters. It turns every thirty seconds.',
+      'You hear the gears? That is the only sound out here.',
+    ],
+  },
   3: [
     'Two cups, still. Every night. One for me, one for her.',
     'Ilse. She hummed while she washed the logbook covers.',
@@ -458,13 +469,16 @@ const OFFLINE = {
 
 /**
  * Pick the next line of the offline script for this session.
+ *
+ * @param {number} beat    1..5
+ * @param {string} ending  'gentle' | 'rounds' | 'static' — only used at beat 5
+ * @param {number} index   how many lines this beat has already spoken
+ * @param {number} [trust] 0..100; flips beat 2 between its warm and cold faces
  */
-export function offlineLine(beat, ending, index) {
-  // A plain non-negative index. The caller passes turnsInBeat - 1, which is
-  // -1 whenever the beat just advanced this turn (advanceBeat resets the
-  // counter to 0). A negative index looked up lines[-1] and returned
-  // undefined, which became "...Aye." — the exact canned line the offline
-  // script exists to avoid.
+export function offlineLine(beat, ending, index, trust = 50) {
+  // A plain non-negative index. A negative index looked up lines[-1] and
+  // returned undefined, which became "...Aye." — the exact canned line the
+  // offline script exists to avoid.
   const i = Math.max(0, Math.floor(Number(index) || 0));
 
   if (beat >= 5) {
@@ -473,5 +487,7 @@ export function offlineLine(beat, ending, index) {
   }
 
   const b = OFFLINE[beat] || OFFLINE[1];
-  return b[Math.min(i, b.length - 1)];
+  // Beat 2 has two faces chosen by trust. Everything else is a plain list.
+  const lines = Array.isArray(b) ? b : b[trust < 40 ? 'cold' : 'warm'];
+  return lines[Math.min(i, lines.length - 1)];
 }
