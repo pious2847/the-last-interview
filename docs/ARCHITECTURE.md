@@ -121,8 +121,10 @@ keeps the build small.
 
 | Failure | Response |
 |---|---|
-| Primary LLM errors or times out | Automatic failover to the next provider in order (groq → gemini → openai) |
-| All providers fail | Marlow says *"Sorry. The line is poor tonight."* — the call continues |
+| Primary LLM errors or times out | Automatic failover to the next configured provider (groq → gemini → openai) |
+| Provider hits its daily request quota | Marked exhausted for the actual reset window, read from the error body; skipped for the rest of that window instead of retried |
+| Every provider out of quota | Hand-written per-beat script keeps Marlow in character and still reaches a trust-gated ending |
+| All providers fail, quota not involved | Marlow says *"…Aye."* and the call continues |
 | Model returns an unspeakable/truncated reply | Retry with the next provider — **but only if nothing has been spoken yet** (`committed` flag) |
 | A turn hangs | 18s watchdog wraps the turn; a closing `last:true` frame is always emitted |
 | Caller stops talking | 20s silence watchdog advances the story so the call doesn't dead-end |

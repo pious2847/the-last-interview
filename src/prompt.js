@@ -381,6 +381,12 @@ export function cleanReply(raw) {
   const stripped = s.replace(/(\s*)([.!?…—])\s*aye\b[\s.!…—]*$/i, '$2').trim();
   if (stripped.length >= 6 && /[.!?…—]["'”’]?$/.test(stripped)) s = stripped;
 
+  // A stream that ends mid-thought often leaves a bare em-dash on the tail.
+  // It was deliberately not treated as a sentence boundary while streaming
+  // (a lone dash to TTS is silence), so strip it here instead — otherwise it
+  // ends up in the logged line and in the caller's transcript.
+  s = s.replace(/[\s—–]+$/, '');
+
   return s.replace(/\s{2,}/g, ' ').trim();
 }
 

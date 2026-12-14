@@ -80,11 +80,12 @@ sound like people.
 ### The three mechanics (this is the whole build)
 
 **1. Trust is server-owned, and the LLM cannot fake it.**
-A single 0–100 number per call. The model returns a `trust_signal` hint and is
-then **ignored** — the actual delta is computed by deterministic regex matching
-in `src/prompt.js`. Models are too generous to be trusted with the drama. Ask
-Marlow his name and you get +6. Interrupt him and it's −5. Tell him it's 2026
-and it's −8. The number is invisible to the caller and gates the ending.
+A single 0–100 number per call, computed entirely by deterministic regex
+matching in `src/prompt.js`. The model never sees or sets it — models are too
+generous to be trusted with the drama. Ask if he's alright and it's +6;
+correct the year and it's −8 (−2 after the first time); call him a bot and it's
+−10. Two interruptions inside a minute cost −5. The number is invisible to the
+caller and gates the ending.
 
 **2. Hesitation is a feature.**
 Before Marlow answers anything that touches Ilse, the year, or the stairs, the
@@ -113,13 +114,17 @@ an NPC from a chatbot with a costume.
 | Logbook memory | ✅ working |
 | Debug page for the demo video | ✅ working |
 | Simulated call harness (gentle + hostile paths) | ✅ working |
-| Multi-provider LLM failover (Groq → Gemini → OpenAI) | ✅ working |
-| Voice casting | ⬜ needs a real 71-year-old gravelly voice (`npm run voices`) |
+| Multi-provider LLM failover (Groq → Gemini → OpenAI) | ✅ wired; only Groq key configured |
+| Offline script when the daily quota is gone | ✅ working |
+| Voice casting | ⬜ needs a real 71-year-old gravelly voice (`npm run voices`, requires an ElevenLabs key) |
 | Public GitHub repo + license | ⬜ not yet pushed |
 | Demo video | ⬜ not yet recorded |
 
 Both simulated paths pass end to end: the gentle script reaches trust 68 /
-ending `rounds`, the hostile script collapses to trust 2 / ending `static`.
+ending `rounds`, the hostile script collapses to trust 0 / ending `static`.
+Groq's free-tier daily request quota was exhausted during testing, so these
+runs were exercised through the offline script; the model path was verified
+separately at 304–1103ms per turn before the quota ran out.
 
 ### Before you submit
 
@@ -177,8 +182,9 @@ Three things will silently fail a submission. Full checklist in
   connection, or two streams talk over each other.
 - **A reply must never end in dead air.** Every turn is wrapped in a watchdog
   and is guaranteed to emit a closing `last:true` frame, even if the model
-  times out. If all providers fail, Marlow says *"Sorry. The line is poor
-  tonight."* and the call continues.
+  times out. If all providers fail, Marlow falls back to a short hand-written
+  in-character script for the current beat, and the call still reaches one of
+  the three trust-gated endings.
 - **Sentence batching, not token streaming.** TTS that gets word-chunks
   sounds robotic. Replies are flushed on sentence boundaries (`[.!?…]`, never
   em-dash — a lone dash to TTS is silence), with a 140-char overflow break at
@@ -198,6 +204,14 @@ Three things will silently fail a submission. Full checklist in
 - **A duration regex is a trap.** `/([\d.]+)(h|m|s|ms)/` parses `"870ms"` as
   870 *minutes*, because `m` is tried before `ms`. That turned a sub-second
   refill into a fourteen-hour one and froze the gate. Put `ms` first.
+- **The quota header lies; the error body is right.** On Groq's per-day 429,
+  `retry-after` says 24h while the message says "try again in 14m24s". Believing
+  the header parks the provider for the rest of the session when it was about
+  to come back.
+- **The model's output is not the transcript.** The repetition guard can drop a
+  sentence after the stream began. History records what the caller *heard*, not
+  the raw concatenation of deltas — otherwise Marlow "remembers" lines he never
+  said and then repeats them.
 - **The model's output is not the caller's transcript.** Truncated replies
   were being stored raw, so the next prompt believed Marlow had already said
   sentences he never said — and he said them again. History now records what

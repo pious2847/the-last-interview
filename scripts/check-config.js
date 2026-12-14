@@ -40,15 +40,28 @@ const groqKey = (process.env.GROQ_API_KEY || '').trim();
 const gemKey = (process.env.GEMINI_API_KEY || '').trim();
 const oaiKey = (process.env.OPENAI_API_KEY || '').trim();
 
-let llmCount = 0;
-if (groqKey) { ok(`GROQ_API_KEY set (${groqKey.slice(0, 8)}…, free, fastest)`); llmCount++; }
-if (gemKey) { ok(`GEMINI_API_KEY set (${gemKey.slice(0, 8)}…, free)`); llmCount++; }
-if (oaiKey && oaiKey.startsWith('sk-')) { ok(`OPENAI_API_KEY set (${oaiKey.slice(0, 7)}…)`); llmCount++; }
+// Mirror buildProviders() in server.js exactly. Counting any key that happens
+// to be present overstates the failover chain: OpenAI is only included when it
+// is the selected provider, and an empty Gemini key cannot answer anything.
+const selected = (process.env.LLM_PROVIDER || '').trim().toLowerCase();
+const active = [];
+if (groqKey) { ok(`GROQ_API_KEY set (${groqKey.slice(0, 8)}…, free, fastest)`); active.push('groq'); }
+else warn('GROQ_API_KEY missing');
 
-if (!llmCount) {
-  fail('No LLM provider configured', 'Set GROQ_API_KEY (free, no card): https://console.groq.com/keys');
+if (gemKey) { ok(`GEMINI_API_KEY set (${gemKey.slice(0, 8)}…, free)`); active.push('gemini'); }
+else dim('GEMINI_API_KEY empty — Gemini will not be used (free key: https://aistudio.google.com/apikey)');
+
+if (selected === 'openai' && oaiKey.startsWith('sk-')) {
+  ok(`OPENAI_API_KEY set (${oaiKey.slice(0, 7)}…) and selected — failover enabled`);
+  active.push('openai');
+} else if (oaiKey) {
+  dim('OPENAI_API_KEY present but LLM_PROVIDER is not "openai" — server will not use it');
+}
+
+if (!active.length) {
+  fail('No LLM provider configured', 'Set GROQ_API_KEY (free, no card): https://console.groq.com/keys\n  Without one, Marlow only speaks the offline script.');
 } else {
-  dim(`${llmCount} provider(s) available — failover order: groq -> gemini -> openai`);
+  dim(`${active.length} provider(s) active — failover order: ${active.join(' -> ')}`);
 }
 
 // Voice

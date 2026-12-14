@@ -32,8 +32,8 @@ It still rings.
 ```
 A voice-first NPC on Twilio Conversation Relay. Marlow Finch, 71, night keeper of a
 lighthouse that comes down tomorrow. He believes it's 1986. The server owns a
-deterministic trust score the LLM can't override — interrupt him or correct him and he
-closes up. Three endings, gated on how you treat him. Dial it.
+deterministic trust score the LLM can't override — correct him or keep interrupting
+and he closes up. Three endings, gated on how you treat him. Dial it.
 ```
 
 **Do not put** "AI", "voice agent", "chatbot", or "bot" in the repo name or
@@ -68,11 +68,12 @@ Track 1 utility, a judge may score it as one.
 >
 > The call is scored in real time by the server, not the model. A deterministic
 > trust score (0–100) is computed from regex-matched signals: asking him his name
-> is +4, asking if he's alright is +6, interrupting him mid-sentence is −5,
-> correcting the year is −8, telling him he's a bot is −10. The LLM returns a
-> trust hint and is then ignored — models are too generous to be trusted with the
-> drama. Trust gates three endings and changes how he speaks: guarded, he answers
-> briefly and asks nothing; open, he volunteers memories unprompted.
+> asking if he's alright is +6, interrupting him twice in a minute is −5,
+> correcting the year is −8 (−2 after the first time), and telling him he's a bot
+> is −10. The model never sets or sees the score — models are too generous to be
+> trusted with the drama. Trust gates three endings and changes how he speaks:
+> guarded, he answers briefly and asks nothing; open, he volunteers memories
+> unprompted.
 >
 > He also keeps a logbook. Concrete facts you volunteer are extracted into it and
 > re-injected into later turns, so ten minutes in he can reference your father
@@ -99,7 +100,7 @@ Track 1 utility, a judge may score it as one.
 > number — two completely different people. That's the demo.
 >
 > **Stack:** Twilio Conversation Relay · Deepgram STT · ElevenLabs TTS · Groq
-> (with Google Gemini and OpenAI failover) · Node.js + ws
+> (with Gemini/OpenAI failover hooks; only the Groq key is configured) · Node.js + ws
 
 ---
 

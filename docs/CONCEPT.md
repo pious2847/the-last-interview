@@ -39,12 +39,14 @@ A single number, 0–100, `trust`. Stored per-session. Never spoken aloud.
 |---|---|
 | You ask if he's okay / how he is | +6 |
 | You ask his name, or about himself / Ilse | +6 |
-| You say his name | +4 |
-| You interrupt him mid-sentence | −5 |
+| You thank him | +6 |
+| You interrupt him twice inside a minute | −5 |
 | You correct him about the year | −8 (first time), −2 (after) |
-| Long silence (>6s) with no speech | −3 (he thinks you left) |
-| You say "I have to go" | −10 |
+| You say "I have to go" / goodbye | −10 |
 | You're rude, dismissive, or call him a bot | −10 |
+
+Warm and cold signals are mutually exclusive per turn: a warm match adds +6
+once, a cold match subtracts −10 once, and leaving subtracts a further −10.
 
 > These are the values actually implemented in `src/prompt.js` (`scoreTrust`),
 > not aspirational. The regexes are listed in that file — read them, don't trust
@@ -62,7 +64,13 @@ Before Marlow answers anything emotionally loaded, he takes a breath. We impleme
 ### 3. The Remembered Object — callbacks within the call
 Marlow keeps a **logbook**. Any concrete noun the caller mentions gets written into it. Ten turns later, he may reference it: *"You said your father was a sailor. Was he? Or am I mixing you up with someone."*
 
-Implementation: a small `memories[]` array extracted by the LLM into a JSON field each turn, then re-injected into the prompt as "things you remember the caller saying."
+Implementation: the reply call appends an unspoken `[[m:fact]]` tag after the
+spoken line. That tag is stripped before TTS, stored in a per-session `memories[]`
+array, and re-injected into the prompt as "things you remember the caller
+saying." A separate extraction call was tried first and abandoned — it doubled
+the request count and made long calls stall on the free tier. If the model
+drops the tag, a cheap best-effort extraction handles the few utterances that
+look like they carry a fact.
 
 **Why it matters:** this is what separates an NPC from a chatbot with a costume.
 
