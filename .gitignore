@@ -1,0 +1,6 @@
+node_modules/
+.env
+transcripts/
+*.log
+.DS_Store
+ngrok.yml

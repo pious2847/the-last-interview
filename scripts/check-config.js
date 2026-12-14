@@ -1,0 +1,105 @@
+/**
+ * Pre-flight check. Run this before your first call.
+ *   node scripts/check-config.js
+ *
+ * Validates shapes of credentials and, if Twilio creds work, confirms the
+ * number is actually wired to your webhook.
+ */
+import 'dotenv/config';
+
+const RED = '\x1b[31m', GREEN = '\x1b[32m', YELLOW = '\x1b[33m', DIM = '\x1b[2m', OFF = '\x1b[0m';
+const ok = (m) => console.log(`${GREEN}✓${OFF} ${m}`);
+const bad = (m) => console.log(`${RED}✗${OFF} ${m}`);
+const warn = (m) => console.log(`${YELLOW}!${OFF} ${m}`);
+const dim = (m) => console.log(`${DIM}  ${m}${OFF}`);
+
+let failures = 0;
+const fail = (m, hint) => { failures++; bad(m); if (hint) dim(hint); };
+
+console.log('\n── Configuration check ──\n');
+
+// HOSTNAME
+const host = (process.env.HOSTNAME || '').trim();
+if (!host) fail('HOSTNAME is empty', 'Set it to your ngrok static domain, no https:// prefix.');
+else if (host.startsWith('http')) fail(`HOSTNAME must not include a scheme: ${host}`, 'Use abc123.ngrok-free.dev, not https://abc123.ngrok-free.dev');
+else if (host.includes('/')) fail(`HOSTNAME must not include a path: ${host}`);
+else ok(`HOSTNAME = ${host}`);
+
+// Twilio
+const sid = (process.env.TWILIO_ACCOUNT_SID || '').trim();
+const token = (process.env.TWILIO_AUTH_TOKEN || '').trim();
+if (!/^AC[0-9a-f]{32}$/i.test(sid)) fail(`TWILIO_ACCOUNT_SID malformed (${sid.length} chars, expected 34 starting AC)`);
+else ok(`TWILIO_ACCOUNT_SID looks valid (${sid.slice(0, 6)}…)`);
+
+if (token.length !== 32) fail(`TWILIO_AUTH_TOKEN length ${token.length}, expected 32`);
+else ok('TWILIO_AUTH_TOKEN looks valid (32 chars)');
+
+// LLM providers — any one of these is enough
+console.log('');
+const groqKey = (process.env.GROQ_API_KEY || '').trim();
+const gemKey = (process.env.GEMINI_API_KEY || '').trim();
+const oaiKey = (process.env.OPENAI_API_KEY || '').trim();
+
+let llmCount = 0;
+if (groqKey) { ok(`GROQ_API_KEY set (${groqKey.slice(0, 8)}…, free, fastest)`); llmCount++; }
+if (gemKey) { ok(`GEMINI_API_KEY set (${gemKey.slice(0, 8)}…, free)`); llmCount++; }
+if (oaiKey && oaiKey.startsWith('sk-')) { ok(`OPENAI_API_KEY set (${oaiKey.slice(0, 7)}…)`); llmCount++; }
+
+if (!llmCount) {
+  fail('No LLM provider configured', 'Set GROQ_API_KEY (free, no card): https://console.groq.com/keys');
+} else {
+  dim(`${llmCount} provider(s) available — failover order: groq -> gemini -> openai`);
+}
+
+// Voice
+console.log('');
+ok(`TTS: ${process.env.TTS_PROVIDER} / voice ${process.env.TTS_VOICE}`);
+ok(`STT: ${process.env.STT_PROVIDER} / ${process.env.STT_MODEL}`);
+
+// Live Twilio check
+if (sid && token && !sid.includes('XXXX')) {
+  console.log('\n── Twilio account ──\n');
+  try {
+    const twilio = (await import('twilio')).default;
+    const client = twilio(sid, token);
+    const account = await client.api.accounts(sid).fetch();
+    ok(`Account: ${account.friendlyName} (${account.status})`);
+
+    const numbers = await client.incomingPhoneNumbers.list({ limit: 20 });
+    if (!numbers.length) {
+      fail('No phone numbers on this account', 'Buy one in Console → Phone Numbers → Buy a number (needs Voice).');
+    } else {
+      for (const n of numbers) {
+        const voiceUrl = n.voiceUrl || '(none)';
+        const wired = voiceUrl.includes(host) && voiceUrl.includes('/twiml');
+        console.log(`${wired ? GREEN + '✓' + OFF : YELLOW + '!' + OFF} ${n.phoneNumber}  →  ${voiceUrl}`);
+        if (!wired) dim(`expected: https://${host}/twiml  (POST)`);
+      }
+    }
+  } catch (err) {
+    fail(`Twilio API rejected the credentials: ${err.message}`);
+    dim('Check for stray spaces or a revoked token.');
+  }
+}
+
+// Webhook reachability
+if (host && failures === 0) {
+  console.log('\n── Tunnel reachability ──\n');
+  try {
+    const res = await fetch(`https://${host}/health`, { signal: AbortSignal.timeout(6000) });
+    const body = await res.json();
+    ok(`https://${host}/health reachable — ${JSON.stringify(body)}`);
+  } catch (err) {
+    warn(`Cannot reach https://${host}/health yet`);
+    dim('Expected if the server or ngrok tunnel is not running. Start both, then re-run.');
+  }
+}
+
+console.log('');
+if (failures === 0) {
+  console.log(`${GREEN}Ready to call.${OFF} npm start, then in another terminal:`);
+  console.log(`  ngrok http --domain=${host} 3000\n`);
+} else {
+  console.log(`${RED}${failures} problem(s) to fix.${OFF}\n`);
+  process.exitCode = 1;
+}

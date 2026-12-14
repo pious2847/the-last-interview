@@ -1,0 +1,23 @@
+{
+  "name": "the-last-interview",
+  "version": "0.1.0",
+  "description": "A voice-first NPC reached by dialing a disconnected number. Twilio Conversation Relay.",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "check": "node scripts/check-config.js",
+    "test:llm": "node scripts/test-llm.js",
+    "test:call": "node scripts/wstest.mjs",
+    "setup:webhook": "node scripts/set-webhook.js"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "openai": "^4.68.0",
+    "twilio": "^5.3.0",
+    "ws": "^8.18.0"
+  }
+}
