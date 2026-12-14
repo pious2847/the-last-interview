@@ -646,10 +646,25 @@ const xmlEscape = (s) =>
 
 /** Twilio hits this when the call connects. Returns TwiML that hands audio to Conversation Relay. */
 app.post('/twiml', (req, res) => {
-  const wssUrl = `wss://${HOSTNAME}/ws`;
+  // Prefer the host Twilio actually reached. A deployed service may be behind
+  // a proxy whose public hostname is only visible in the request, while local
+  // development still uses the configured ngrok HOSTNAME.
+  const incoming = req.get('host') || '';
+  const isLocal = /^(localhost|127\.0\.0\.1)(:|$)/i.test(incoming);
+  const publicHost = isLocal ? HOSTNAME : incoming;
+
+  // Hosted previews gate every request with a share code. Twilio will send it
+  // as a query parameter on /twiml; both the WebSocket and the Connect action
+  // need to carry it or the call gets a 403 the moment Relay connects.
+  const code = req.query.sharecode;
+  const accessQuery = typeof code === 'string' && code
+    ? `?sharecode=${encodeURIComponent(code)}`
+    : '';
+
+  const wssUrl = `wss://${publicHost}/ws${accessQuery}`;
   const twiml = `<?xml version="1.0" encoding="UTF-8"?>
 <Response>
-  <Connect action="https://${HOSTNAME}/call-ended">
+  <Connect action="https://${publicHost}/call-ended${accessQuery}">
     <ConversationRelay
       url="${wssUrl}"
       welcomeGreeting="Bellweather Light. Marlow speaking."
