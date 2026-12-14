@@ -114,12 +114,24 @@ an NPC from a chatbot with a costume.
 | Debug page for the demo video | ✅ working |
 | Simulated call harness (gentle + hostile paths) | ✅ working |
 | Multi-provider LLM failover (Groq → Gemini → OpenAI) | ✅ working |
-| Voice casting | ⬜ needs a real 71-year-old gravelly voice |
+| Voice casting | ⬜ needs a real 71-year-old gravelly voice (`npm run voices`) |
 | Public GitHub repo + license | ⬜ not yet pushed |
 | Demo video | ⬜ not yet recorded |
 
 Both simulated paths pass end to end: the gentle script reaches trust 68 /
 ending `rounds`, the hostile script collapses to trust 2 / ending `static`.
+
+### Before you submit
+
+Three things will silently fail a submission. Full checklist in
+[`docs/SUBMISSION.md`](docs/SUBMISSION.md).
+
+1. **Upgrade the Twilio account off trial.** Trial accounts can't receive
+   external calls. Judges must be able to dial the number.
+2. **Deploy to a permanent host.** The current `ngrok` free domain dies when
+   the process stops — if a judge dials while your server is down, they get
+   voicemail.
+3. **Rotate your Twilio auth token and Groq key.** Both have been in logs.
 
 ---
 
@@ -276,6 +288,38 @@ Validates credential shapes, confirms your Twilio account is live, lists your
 numbers and whether their voice webhook points at your tunnel, and probes the
 tunnel. Run it before every demo.
 
+It also warns about the two things that silently ruin a submission:
+
+- **A trial Twilio account.** Trial accounts can't receive calls from outside
+  the account — a judge dialing the number would hear nothing, and it'd look
+  like the project is broken rather than unfunded.
+- **The placeholder voice.** `npm run check` tells you when `TTS_VOICE` is
+  still the default.
+
+### Cast the voice
+
+Marlow needs a male, 60s-70s, gravelly, unhurried voice — tired, not warm.
+Don't pick anything "friendly". The shipped default is a placeholder that will
+speak but sounds nothing like him, and **"a fitting voice" is a scored judging
+criterion**.
+
+```bash
+npm run voices                          # list and rank candidates
+node scripts/voice-audit.js <voice_id> # preview one on Marlow's actual lines
+```
+
+The tool fetches the ElevenLabs library, ranks voices against what Marlow
+needs, and renders a sample using his real dialogue — not a generic demo
+sentence. Then set it in `.env`:
+
+```bash
+TTS_VOICE=<the id you liked>
+```
+
+If the library has nothing right, the free tier includes **Voice Design**: go to
+elevenlabs.io/app/voice-lab and describe a 71-year-old gravelly lighthouse
+keeper.
+
 ---
 
 ## Debug page
@@ -295,12 +339,14 @@ scripts/check-config.js Pre-flight validator. Run before every demo.
 scripts/test-llm.js    Latency + failover check across providers.
 scripts/set-webhook.js Points the phone number at your tunnel.
 scripts/wstest.mjs     Offline call simulator.
+scripts/voice-audit.js Ranks ElevenLabs voices against Marlow's needs.
 ngrok.yml              Tunnel config (gitignored — holds your authtoken).
 docs/CONCEPT.md        The design. Read this first.
 docs/BUILD_PLAN.md     16-day schedule.
 docs/PROMPT.md         Prompt + tuning rules + anti-patterns.
 docs/DEMO_SCRIPT.md    Shot-by-shot video plan.
 docs/ARCHITECTURE.md   How the voice stack connects to the AI backend.
+docs/SUBMISSION.md     Paste-ready Devpost text + pre-submission checklist.
 ```
 
 ---

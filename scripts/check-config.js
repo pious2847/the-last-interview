@@ -53,7 +53,21 @@ if (!llmCount) {
 
 // Voice
 console.log('');
-ok(`TTS: ${process.env.TTS_PROVIDER} / voice ${process.env.TTS_VOICE}`);
+const ttsProvider = (process.env.TTS_PROVIDER || '').trim();
+const ttsVoice = (process.env.TTS_VOICE || '').trim();
+ok(`TTS: ${ttsProvider} / voice ${ttsVoice}`);
+
+// The shipped default is a placeholder. It will speak, but it sounds nothing
+// like a 71-year-old lighthouse keeper, and "a fitting voice" is a scored
+// judging criterion. Make this a hard warning, not a silent default.
+const PLACEHOLDER_VOICE = 'UgBBYS2sOqTuMpoF3BR0';
+if (!ttsVoice) {
+  fail('TTS_VOICE is empty', 'Pick a voice: node scripts/voice-audit.js');
+} else if (ttsVoice === PLACEHOLDER_VOICE) {
+  warn('TTS_VOICE is still the placeholder voice');
+  dim('This sounds wrong for Marlow. Pick one: node scripts/voice-audit.js');
+  dim('Want a 71-year-old gravelly keeper? Describe him in ElevenLabs Voice Lab.');
+}
 ok(`STT: ${process.env.STT_PROVIDER} / ${process.env.STT_MODEL}`);
 
 // Live Twilio check
@@ -64,6 +78,16 @@ if (sid && token && !sid.includes('XXXX')) {
     const client = twilio(sid, token);
     const account = await client.api.accounts(sid).fetch();
     ok(`Account: ${account.friendlyName} (${account.status})`);
+
+    // A trial account CANNOT receive calls from outside the account. The brief
+    // requires judges to be able to dial the number — on a trial account that
+    // silently fails, and it fails in the one way that looks like "the project
+    // doesn't work" rather than "the account isn't funded".
+    if (account.type === 'Trial') {
+      warn('Account type is TRIAL — external inbound calls will not connect');
+      dim('Judges must be able to dial the number. Upgrade the account, or the');
+      dim('submission looks broken when they call and get nothing.');
+    }
 
     const numbers = await client.incomingPhoneNumbers.list({ limit: 20 });
     if (!numbers.length) {

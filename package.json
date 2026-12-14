@@ -10,7 +10,9 @@
     "check": "node scripts/check-config.js",
     "test:llm": "node scripts/test-llm.js",
     "test:call": "node scripts/wstest.mjs",
-    "setup:webhook": "node scripts/set-webhook.js"
+    "test:hostile": "node scripts/wstest.mjs --script=hostile",
+    "setup:webhook": "node scripts/set-webhook.js",
+    "voices": "node scripts/voice-audit.js"
   },
   "license": "MIT",
   "dependencies": {
