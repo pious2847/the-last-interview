@@ -7,3 +7,5 @@ transcripts/
 .DS_Store
 ngrok.yml
 .workbuddy-ai/
+.workbuddy/
+.wbapp_*.genie
