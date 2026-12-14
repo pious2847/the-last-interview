@@ -174,9 +174,9 @@ https://wbapp-q91eigu56nlu43vkvqhisj.apps.workbuddy.host/?sharecode=GPULGM3LIE
 
 > ⚠️ **BLOCKER — must be fixed before submitting.**
 >
-> The number `+18883961278` is on a **Twilio trial account**. Trial accounts
-> cannot receive calls from outside the account, so a judge dialing it will
-> hear nothing. Two ways to fix:
+> The number `+18883961278` is on a **Twilio trial account**. Your own verified
+> phone can dial in for testing, but a judge's unverified number cannot reach
+> it, so a judge dialing it will hear nothing. Two ways to fix:
 >
 > 1. **Upgrade the account** (adds a card) — simplest, and the number keeps
 >    working. Then verify by calling from a phone that isn't on the account.

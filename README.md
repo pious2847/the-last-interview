@@ -132,11 +132,11 @@ separately at 304–1103ms per turn before the quota ran out.
 Three things will silently fail a submission. Full checklist in
 [`docs/SUBMISSION.md`](docs/SUBMISSION.md).
 
-1. **Upgrade the Twilio account off trial.** Trial accounts can't receive
-   external calls. Judges must be able to dial the number.
-2. **Deploy to a permanent host.** The current `ngrok` free domain dies when
-   the process stops — if a judge dials while your server is down, they get
-   voicemail.
+1. **Upgrade the Twilio account off trial.** A trial account CAN receive calls
+   from numbers you have verified, so your own test call works — but a judge's
+   unverified number cannot reach the line. Upgrade before submission.
+2. **Use the permanent host.** The service is deployed; the Twilio webhook
+   already points at it. An old ngrok domain would die with the process.
 3. **Rotate your Twilio auth token and Groq key.** Both have been in logs.
 
 ---
@@ -323,9 +323,9 @@ tunnel. Run it before every demo.
 
 It also warns about the two things that silently ruin a submission:
 
-- **A trial Twilio account.** Trial accounts can't receive calls from outside
-  the account — a judge dialing the number would hear nothing, and it'd look
-  like the project is broken rather than unfunded.
+- **A trial Twilio account.** Your verified phone can call in and test fine,
+  but a judge's unverified number cannot — the call would go nowhere, and it'd
+  look like the project is broken rather than unfunded.
 - **The placeholder voice.** `npm run check` tells you when `TTS_VOICE` is
   still the default.
 

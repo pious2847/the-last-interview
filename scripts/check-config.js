@@ -92,14 +92,13 @@ if (sid && token && !sid.includes('XXXX')) {
     const account = await client.api.accounts(sid).fetch();
     ok(`Account: ${account.friendlyName} (${account.status})`);
 
-    // A trial account CANNOT receive calls from outside the account. The brief
-    // requires judges to be able to dial the number — on a trial account that
-    // silently fails, and it fails in the one way that looks like "the project
-    // doesn't work" rather than "the account isn't funded".
+    // A trial account accepts calls only from verified caller IDs. Your own
+    // test phone can call in; a judge's unverified number cannot. That is the
+    // distinction that matters here — not "all inbound calls are blocked".
     if (account.type === 'Trial') {
-      warn('Account type is TRIAL — external inbound calls will not connect');
-      dim('Judges must be able to dial the number. Upgrade the account, or the');
-      dim('submission looks broken when they call and get nothing.');
+      warn('Account type is TRIAL — only verified caller IDs can dial in');
+      dim('Your verified phone can test the call now. Judges cannot until you upgrade.');
+      dim('Upgrade before submission, or it looks broken rather than unfunded.');
     }
 
     const numbers = await client.incomingPhoneNumbers.list({ limit: 20 });
