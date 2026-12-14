@@ -151,8 +151,14 @@ const WARM = [
 
 const COLD = [
   /\b(shut up|whatever|who cares|stop talking|get to the point)\b/i,
-  /\bthis is (stupid|fake|dumb)\b/i,
-  /\byou(')?re (an? )?(ai|bot|robot|machine)\b/i,
+  /\bthis is (stupid|fake|dumb|ridiculous)\b/i,
+  // Calling Marlow out as a machine. Needs BOTH a second-person reference and a
+  // machine word — matching either alone would penalise ordinary questions
+  // like "are you tired?" or "what is a robot?".
+  /\b(you('|’)?re|you are|are you)\b[^.?!]{0,20}\b(an?|the)?\s*(ai|bot|robot|machine|chatbot|program|recording)\b/i,
+  /\byou('|’)?re\s+(an?|the)\s+(ai|bot|robot|machine|chatbot)\b/i,
+  /\bjust\s+(an?|the)\s+(ai|bot|robot|machine|chatbot)\b/i,
+  /\bnot\s+(a|an)\s+real\s+(person|human)\b/i,
 ];
 
 const LEAVING = [/\b(i have to go|gotta go|i('| a)?m leaving|hang up|goodbye|bye)\b/i];
@@ -261,8 +267,17 @@ export function cleanReply(raw) {
   // leading speaker labels: "MARLOW:", "Marlow:", "Keeper:"
   s = s.replace(/^\s*(marlow|keeper|bellweather|assistant)\s*[:\-—]\s*/i, '');
 
-  // narration in asterisks or brackets at the start
-  s = s.replace(/^\s*[*\[(][^*\])]*[*\])]\s*/, '');
+  // Narration in asterisks or brackets at the start: "*sighs heavily*", "[pause]",
+  // "(he looks away)". Only strip it when it actually reads as a stage direction —
+  // otherwise we'd eat an emphasised word like "*Aye*, she did." and leave
+  // ", she did." behind.
+  s = s.replace(/^\s*[*\[(][^*\])]*[*\])]\s*/, (m) =>
+    // A stage direction contains a verb-ish word and no sentence punctuation.
+    // Keep it if it looks like plain emphasis on a short word.
+    /^[*\[(][^*\])]{1,24}[*\])]$/.test(m) && !/\b(sigh|laugh|pause|whisper|murmur|smil|cry|nod|look|stare|pause|clear|hesitat|shak|trembl)\w*/i.test(m)
+      ? m.replace(/^[*\[(]|[*\])]$/g, '')
+      : ''
+  );
 
   // whole-line wrapping quotes
   if (/^".*"$/.test(s) || /^“.*”$/.test(s)) s = s.slice(1, -1);
@@ -271,8 +286,12 @@ export function cleanReply(raw) {
   s = s.replace(/\s*\([a-z][^)]{0,40}\)(?!\s*$)/gi, '');
   s = s.replace(/\s*\[[a-z][^\]]{0,40}\]/gi, '');
 
-  // Italic fragments: keep them (they're usually titles), just drop the markers.
-  s = s.replace(/\*([^*\n]{1,60})\*/g, '$1');
+  // Italic fragments: keep them (they're usually titles or emphasised words),
+  // just drop the markers. The lookahead keeps a lone "*" from swallowing the
+  // rest of the line when the model emits an unclosed emphasis marker.
+  s = s.replace(/\*([^*\n]{1,60}?)\*(?!\w)/g, '$1');
+  // An unclosed trailing "*" is an artefact, not content — drop it.
+  s = s.replace(/\*\s*$/, '');
 
   // Small models like to append a bare "Aye." as a sign-off after every line.
   // It reads as a second reply and makes Marlow sound like a machine signing
