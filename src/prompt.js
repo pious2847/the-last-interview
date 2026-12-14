@@ -474,7 +474,229 @@ const OFFLINE = {
 };
 
 /**
- * Pick the next line of the offline script for this session.
+ * Cheap, deterministic listener for the no-LLM path.
+ *
+ * The original offline script advanced one line per beat no matter what the
+ * caller said. That kept the call alive but it sounded like a recording — and
+ * it is exactly what a judge hears when the free-tier quota runs out. These
+ * intent rules are not clever, but they make Marlow answer the *question*
+ * ("Who are you?" -> an introduction, not a line about a ship) and let him
+ * write down facts the caller volunteers.
+ */
+const OFFLINE_INTENTS = [
+  {
+    // Narrow on purpose: an earlier version let any "what ... are you ..."
+    // through, so "what are you doing right now?" got an introduction.
+    test: /\b(who am i (?:speaking|talking)|who (?:is|'s) (?:this|that)|who are you|what(?:'s| is) your name|your name)\b/i,
+    lines: [
+      'Marlow. I keep the light at Bellweather Pier.',
+      'Marlow Finch. Night keeper, though the county may disagree.',
+      'You are speaking to the keeper. That is all you need to know.',
+    ],
+  },
+  {
+    test: /\b(can|could) you hear me|you can hear me|can you understand me|is this line (?:ok|okay|clear)\b/i,
+    lines: [
+      'Aye. Loud as a bell in the fog. Go on.',
+      'I hear you plain enough. The line is kind tonight.',
+      'Aye, I hear you. It is the wind that carries.',
+    ],
+  },
+  {
+    // The caller insisting on a modern year is a story beat, not a question —
+    // Marlow should get uneasy rather than repeat his date like a recording.
+    test: /\b(you know|no,|actually|right\?)\b[^.?!]{0,32}\b(20\d\d|year)\b|\b(20\d\d)\b[^.?!]{0,24}\b(right|correct|year)\b/i,
+    lines: [
+      'You say a strange year. My logbook does not lie, and neither do I.',
+      'I have heard that one before. The calendar on the wall says otherwise.',
+      'Nineteen eighty-six. Do not trouble yourself with other years.',
+    ],
+  },
+  {
+    test: /\b(current year|what year|what('| i)?s the year|20\d\d|1986)\b/i,
+    lines: [
+      'It is nineteen eighty-six. The logbook says so.',
+      'Nineteen eighty-six, aye. Why do you ask?',
+      'The date is the date. It is in the logbook, in my hand.',
+    ],
+  },
+  {
+    test: /\b(where are you|where do you|from where)\b/i,
+    lines: [
+      'Bellweather Pier. The light house at the end of it.',
+      'Out past the harbour, where the fog comes in thick.',
+      'The Bellweather light. You cannot miss it, if it were still lit.',
+    ],
+  },
+  {
+    test: /\b(cold|wind|weather|fog|rain|storm)\b/i,
+    lines: [
+      "Aye. It's the wind that carries. Cold tonight, even for this time of year.",
+      'There is a fog coming in from the water. You can hear it in the line.',
+      'Cold enough to freeze the salt on the rails. I still make my rounds.',
+    ],
+  },
+  {
+    test: /\b(ship|boat|board|sail|harbour|harbor)\b/i,
+    lines: [
+      'A ship should have logged at two bells. I never saw it pass.',
+      'There have been no ships for a long while. I still log them.',
+      'Which ship? Tell me the name and I will look in the logbook.',
+    ],
+  },
+  {
+    test: /\b(tell her|tell ilse|anything you want me to tell|message for her)\b/i,
+    lines: [
+      'Tell her the lamp was tended. Tell her I did not let it go out.',
+      'Nothing grand. Just that I kept the light as long as I could.',
+      'Tell her there were always two cups.',
+    ],
+  },
+  {
+    test: /\bmy (father|mother|wife|husband|son|daughter|brother|sister)\b[^.?!]{0,60}\b(died|was|is|lost|gone)\b|\b(passed away|died when i)\b/i,
+    lines: [
+      'Aye. That is a hard thing to carry. Tell me their name, if you want it in the logbook.',
+      'I know something of that. The years do not make it lighter.',
+      'Say it again, slower. I will write it down.',
+    ],
+  },
+  {
+    test: /\b(ilse|wife|his? wife|your wife|she|her)\b/i,
+    lines: [
+      'Ilse. She hummed while she washed the logbook covers.',
+      'Two cups, still. Every night. One for me, one for her.',
+      'She liked the sound of the gears. Said it meant I was still here.',
+    ],
+  },
+  {
+    test: /\b(child|children|kid|kids|son|daughter|family|baby)\b/i,
+    lines: [
+      'Children, aye? Keep them close. There is an empty chair up here too.',
+      'Do they know you are calling an old lighthouse keeper?',
+      'A house full of children sounds warmer than this tower.',
+    ],
+  },
+  {
+    test: /\b(what happens (to|when|if) the light|light goes out|why (are you|do you) still|why not (go|come)|you should (go|come|sit)|go down the stairs)\b/i,
+    lines: [
+      'The light will turn without me. It always does.',
+      'I know what is at the bottom of the stairs. That is why I am still up here.',
+      'You are kind. But the lamp needs trimming first.',
+    ],
+  },
+  {
+    test: /\b(what are you doing|what do you do|right now|doing\?)\b/i,
+    lines: [
+      'My rounds. The light must turn, whatever else happens.',
+      'I am holding the phone and waiting for you to speak.',
+      'Trimming the lamp. It always needs trimming.',
+    ],
+  },
+  {
+    test: /\b(i like|i really like|my name is|call me|my father|my mother|my wife|my husband)\b/i,
+    lines: [
+      'I will put that in the logbook. Say it again, slower, if you would.',
+      'You can tell me. This line is poor, but I am listening.',
+      'Aye. I will remember that, even if the county forgets the rest.',
+    ],
+  },
+  {
+    test: /\b(are you (ok|okay|alright)|how are you|you okay)\b/i,
+    lines: [
+      "Aye. It's the wind that carries. I am here.",
+      'I am tired, but the light is all that matters.',
+      'Ask me again in an hour. I may have a different answer.',
+    ],
+  },
+  {
+    // Short acknowledgements are the most common turns in a real call. Letting
+    // them fall through to the positional script made Marlow answer "Okay."
+    // with an unrelated story beat.
+    test: /^\s*(?:ok(?:ay)?|right|yes|yeah|aye|sure|alright|i see|go on|mhm|mm)\b[.!?\s]*$/i,
+    lines: [
+      'Aye. Go on, then.',
+      'I am listening.',
+      'Tell me more. The night is long.',
+    ],
+  },
+  {
+    test: /\b(thank|thanks)\b/i,
+    lines: [
+      'No thanks needed. Stay on the line a while.',
+      'You are kind. It has been a long night.',
+      'Aye. You have a good voice for this line.',
+    ],
+  },
+];
+
+/** Closing lines for the final beats, keyed by the trust-gated ending. */
+const OFFLINE_FAREWELL = {
+  gentle: [
+    'Stay with me a moment. I am going down now.',
+    'Aye. Goodnight, then. The light is in your hands.',
+  ],
+  rounds: [
+    'One more round first. That is all.',
+    'I will be at the lamp when you hang up.',
+  ],
+  static: [
+    'Do not call back.',
+    'Goodnight.',
+  ],
+};
+
+/** Pick an unused line from a pool, remembering what this call has already said. */
+function pickOfflineLine(session, key, lines) {
+  if (!session) return lines[0];
+  session.offlineSeen ??= new Set();
+  const unused = lines.filter((l) => !session.offlineSeen.has(`${key}:${l}`));
+  const pool = unused.length ? unused : lines;
+  const line = pool[Math.floor(Math.random() * pool.length)];
+  session.offlineSeen.add(`${key}:${line}`);
+  return line;
+}
+
+/** Pull simple, durable facts out of a caller turn without an LLM. */
+function rememberFromUtterance(session, utterance) {
+  if (!session || !utterance) return;
+  const text = String(utterance).trim();
+  const add = (fact) => {
+    if (fact && !session.logbook.includes(fact)) session.remember(fact);
+  };
+  let m = /\bmy name is\s+([A-Z][a-z]{1,20})/i.exec(text);
+  if (m) add(`caller's name is ${m[1]}`);
+  m = /\bI (?:really )?like\s+([^.?!,]{2,48})/i.exec(text);
+  if (m) add(`caller likes ${m[1].trim()}`);
+  m = /\bmy (father|mother|wife|husband|son|daughter|children|kids)\b/i.exec(text);
+  if (m) {
+    const word = m[1].toLowerCase();
+    const plural = word === 'children' || word === 'kids';
+    add(`caller has ${plural ? '' : 'a '}${word}`);
+  }
+}
+
+/**
+ * Pick a line that actually answers the caller when no model is available.
+ * Falls back to the positional script for turns with no recognised intent.
+ */
+export function offlineReply(session, utterance, beat, ending, index, trust = 50) {
+  const text = String(utterance || '');
+  rememberFromUtterance(session, text);
+
+  // Once the story is closing, a farewell should sound like an ending rather
+  // than another beat line about the lamp.
+  if ((beat ?? session?.beat ?? 1) >= 4 && /\b(goodnight|goodbye|bye|i have to go|i need to go)\b/i.test(text)) {
+    const lines = OFFLINE_FAREWELL[ending] || OFFLINE_FAREWELL.rounds;
+    return pickOfflineLine(session, `farewell:${ending}`, lines);
+  }
+
+  const intent = OFFLINE_INTENTS.find((i) => i.test.test(text));
+  if (intent) return pickOfflineLine(session, intent.test.source, intent.lines);
+  return offlineLine(beat ?? session?.beat ?? 1, ending ?? session?.ending(), index, trust ?? session?.trust ?? 50);
+}
+
+/**
+ * Pick the next positional line of the offline script for this session.
  *
  * @param {number} beat    1..5
  * @param {string} ending  'gentle' | 'rounds' | 'static' — only used at beat 5

@@ -12,7 +12,7 @@ import {
   cleanReply,
   parseMemories,
   splitMemories,
-  offlineLine,
+  offlineReply,
   MEMORY_PROMPT,
 } from './src/prompt.js';
 import { createLimiter, createTokenGate, parseDuration, retryAfterMs, quotaWaitMs } from './src/ratelimit.js';
@@ -270,7 +270,7 @@ function withTimeout(promise, ms, label) {
  *
  * Returns { text, provider, firstTokenMs }.
  */
-async function streamReply(ws, messages, token, session) {
+async function streamReply(ws, messages, token, session, utterance = '') {
   let lastErr;
 
   for (const p of providers) {
@@ -576,7 +576,7 @@ async function streamReply(ws, messages, token, session) {
     // later beat.
     const key = session.beat;
     const at = (session.offlineCursor[key] = (session.offlineCursor[key] ?? -1) + 1);
-    const offline = offlineLine(session.beat, session.ending(), at, session.trust);
+    const offline = offlineReply(session, utterance, session.beat, session.ending(), at, session.trust);
     sendText(ws, offline, false);
     sendText(ws, '', true);
     return { text: offline, provider: 'offline-script', firstTokenMs: null, fallback: true };
@@ -916,7 +916,7 @@ async function runTurn(ws, session, utterance) {
   const beforeLogbookLength = session.logbook.length;
 
   try {
-    const r = await streamReply(ws, messages, token, session);
+    const r = await streamReply(ws, messages, token, session, utterance);
     reply = r.text;
     lastProvider = `${r.provider} ${r.firstTokenMs ?? '?'}ms`;
   } catch (err) {

@@ -38,6 +38,10 @@ export class Session {
     // beat, so a global count would skip past the early lines of a late beat.
     this.offlineCursor = {};
 
+    // Lines already used by the intent-aware offline responder, so a no-LLM
+    // call does not answer the same question with the same words twice.
+    this.offlineSeen = new Set();
+
     this.silenceTimer = null;
   }
 

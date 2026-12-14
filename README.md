@@ -115,7 +115,7 @@ an NPC from a chatbot with a costume.
 | Debug page for the demo video | ✅ working |
 | Simulated call harness (gentle + hostile paths) | ✅ working |
 | Multi-provider LLM failover (Groq → Gemini → OpenAI) | ✅ wired; only Groq key configured |
-| Offline script when the daily quota is gone | ✅ working |
+| Offline script when the daily quota is gone | ✅ working; intent-aware answers + logbook writes |
 | Voice casting | ⬜ needs a real 71-year-old gravelly voice (`npm run voices`, requires an ElevenLabs key) |
 | Permanent hosted deployment | ✅ deployed; Twilio webhook points at it |
 | Public GitHub repo + license | ✅ https://github.com/pious2847/the-last-interview |
@@ -244,8 +244,17 @@ errors or times out, the next one answers. If all fail, Marlow says
 *"...Sorry. The line is poor tonight."* — the call never breaks.
 
 And if the daily quota is gone entirely, the call still isn't over: Marlow
-switches to a hand-written offline script — a few lines per beat, in his own
-voice — so the story reaches its ending instead of stalling on an apology.
+switches to a hand-written offline script. That script is not a fixed sequence
+anymore — it matches what the caller actually said ("Who are you?", "Can you
+hear me?", "Tell her...", short acknowledgements, a farewell), rotates through
+several lines so nothing repeats, and writes simple volunteered facts into the
+logbook. Unrecognised turns still fall through to the positional beat script,
+so the story always reaches its trust-gated ending.
+
+**The best fix is a second provider key.** `GEMINI_API_KEY` is wired already but
+unset; the Gemini free tier is far more generous than Groq's 100 requests/day.
+Add a key to `.env` and the call stays on the model path all the way through a
+demo, which is what a judge should hear.
 
 Check latency before you commit:
 
