@@ -646,12 +646,14 @@ const xmlEscape = (s) =>
 
 /** Twilio hits this when the call connects. Returns TwiML that hands audio to Conversation Relay. */
 app.post('/twiml', (req, res) => {
-  // Prefer the host Twilio actually reached. A deployed service may be behind
-  // a proxy whose public hostname is only visible in the request, while local
-  // development still uses the configured ngrok HOSTNAME.
+  // Always use the configured public hostname. A hosted reverse proxy reports
+  // its own internal name in the Host header, so deriving the URL from the
+  // request produces an unreachable "wss://cubebox-/ws".
   const incoming = req.get('host') || '';
-  const isLocal = /^(localhost|127\.0\.0\.1)(:|$)/i.test(incoming);
-  const publicHost = isLocal ? HOSTNAME : incoming;
+  const configured = HOSTNAME && !/^(localhost|127\.0\.0\.1)(:|$)/i.test(HOSTNAME)
+    ? HOSTNAME
+    : '';
+  const publicHost = configured || incoming;
 
   // Hosted previews gate every request with a share code. Twilio will send it
   // as a query parameter on /twiml; both the WebSocket and the Connect action
