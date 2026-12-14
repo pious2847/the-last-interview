@@ -15,7 +15,7 @@ import {
   offlineLine,
   MEMORY_PROMPT,
 } from './src/prompt.js';
-import { createLimiter, createTokenGate, parseDuration, retryAfterMs } from './src/ratelimit.js';
+import { createLimiter, createTokenGate, parseDuration, retryAfterMs, quotaWaitMs } from './src/ratelimit.js';
 
 const {
   PORT = 3000,
@@ -210,14 +210,33 @@ async function chat(messages, opts = {}) {
       // A rate-limit rejection means we burned the window. Hold the slot and
       // wait it out rather than immediately burning the next provider too.
       if (code === 429) {
-        const wait = retryAfterMs(err) ?? 3000;
-        console.warn(`[llm] rate limited — waiting ${wait}ms before failover`);
+        const bodyText = String(err?.error?.message ?? err?.message ?? '');
+        const wait = quotaWaitMs(err, bodyText);
+        // Same rule as the reply path: a daily quota is not something to wait
+        // out. Marking it here also keeps memory extraction from spending one
+        // doomed request per turn while the reply path has already given up.
+        if (wait > 60_000) {
+          quotaExhaustedUntil[p.name] = Date.now() + wait;
+          console.warn(
+            `[llm] ${p.name} daily request quota exhausted (resets in ${Math.round(wait / 60000)}min) — memory extraction skipped`
+          );
+          continue;
+        }
+        console.warn(`[llm] rate limited — waiting ${wait || 3000}ms before failover`);
         (opts.limiter ?? limiter).record();
-        await new Promise((r) => setTimeout(r, Math.min(wait, 8000)));
+        await new Promise((r) => setTimeout(r, Math.min(wait || 3000, 8000)));
       }
     }
   }
   throw lastErr ?? new Error('no provider available');
+}
+
+/**
+ * True when every configured provider is out of daily quota right now.
+ * Used to short-circuit memory extraction as well as replies.
+ */
+function allProvidersExhausted() {
+  return providers.length > 0 && providers.every((p) => (quotaExhaustedUntil[p.name] ?? 0) > Date.now());
 }
 
 /**
@@ -516,7 +535,12 @@ async function streamReply(ws, messages, token, session) {
         limiter.record();
 
         const hdrs = err.headers ?? err.response?.headers;
-        const wait = retryAfterMs(err) ?? 0;
+        // Read the countdown out of the error text, not just retry-after: on
+        // the per-day limit Groq's header says 24h while the body says the
+        // rest of the day. Believing the header buries the provider for the
+        // session when it was minutes from coming back.
+        const bodyText = String(err?.error?.message ?? err?.message ?? '');
+        const wait = quotaWaitMs(err, bodyText);
         const isDailyQuota = wait > 60_000;
 
         if (isDailyQuota) {
@@ -543,8 +567,7 @@ async function streamReply(ws, messages, token, session) {
   // "...Aye." twelve times, hand off to the offline script: short, in-character
   // lines with no LLM behind them. The call survives, keeps its shape, and
   // still ends on a trust-gated ending instead of identical apologies.
-  const allExhausted =
-    providers.length > 0 && providers.every((p) => (quotaExhaustedUntil[p.name] ?? 0) > Date.now());
+  const allExhausted = allProvidersExhausted();
 
   if (allExhausted) {
     // Per-beat, monotonic cursor. turnsInBeat resets when the beat advances,
@@ -579,6 +602,11 @@ async function streamReply(ws, messages, token, session) {
  */
 async function extractMemories(session, utterance) {
   if (!utterance || utterance.length < 12) return;
+
+  // Every provider is out of daily quota. One request per qualifying turn
+  // would each burn an 8s cap on a 429 — pure dead air for a fact nobody
+  // needs this second. The next call starts fresh once the quota is back.
+  if (allProvidersExhausted()) return;
 
   // Cheap pre-filter: if there's no third-person noun and no possessive, there
   // is almost certainly no durable fact in here. Saves a request on most turns.

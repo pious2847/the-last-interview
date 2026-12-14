@@ -312,3 +312,32 @@ export function retryAfterMs(err) {
   if (Number.isFinite(when)) return Math.max(0, when - Date.now());
   return null;
 }
+
+/**
+ * How long until a 429 actually clears, in ms.
+ *
+ * The header and the body disagree on Groq's per-day limit, and the header is
+ * the one that lies. On the RPD 429 the response says
+ *   retry-after: 864            <- 24 hours
+ *   "Please try again in 14m24s" <- the truth, the remainder of the day
+ * A 24h block is indistinguishable from "dead for the rest of the session",
+ * so we would give up on the model when it was about to come back.
+ *
+ * Prefer the body's countdown; fall back to the header only when the body
+ * says nothing. `reset-requests` gets a final look because it is the closest
+ * thing to a real clock on the window.
+ */
+export function quotaWaitMs(err, bodyText = '') {
+  // Only the countdown itself — not the "." that ends the sentence, which
+  // parseDuration would happily read as a decimal point and mis-scale.
+  const m = /Please try again in\s+([0-9hms.\s]+?)(?:\.\s|\.$|\s|$)/i.exec(bodyText || '');
+  if (m) {
+    const parsed = parseDuration(m[1].replace(/\s+/g, ''));
+    if (parsed && parsed > 0) return parsed;
+  }
+  const reset = parseDuration(
+    (err?.headers ?? err?.response?.headers)?.get?.('x-ratelimit-reset-requests') ?? ''
+  );
+  if (reset && reset > 0) return reset;
+  return retryAfterMs(err) ?? 0;
+}
