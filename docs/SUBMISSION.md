@@ -107,21 +107,20 @@ Track 1 utility, a judge may score it as one.
 ## 3. Repository
 
 ```
-https://github.com/<your-user>/the-last-interview
+https://github.com/pious2847/the-last-interview
 ```
 
 **Requirements checklist:**
 
-- [ ] Public (not private)
-- [ ] `LICENSE` file at the repo root with the real copyright name — GitHub
+- [x] Public (not private)
+- [x] `LICENSE` file at the repo root with the real copyright name — GitHub
       renders the license badge at the top of the repo page, and the brief
-      requires the license to be visible there. A repo without a detected
-      license shows no badge.
-- [ ] `README.md` renders correctly on GitHub
-- [ ] `.env` is **not** committed (it's in `.gitignore` — verify on GitHub, not
-      just locally)
-- [ ] No `ngrok.yml` committed (contains the authtoken)
-- [ ] `docs/ARCHITECTURE.md` is the optional write-up, linked from the README
+      requires the license to be visible there. Verified: the sidebar shows
+      **MIT license**.
+- [x] `README.md` renders correctly on GitHub
+- [x] `.env` is **not** committed — verified on GitHub (only `.env.example`)
+- [x] No `ngrok.yml` committed (contains the authtoken)
+- [x] `docs/ARCHITECTURE.md` is the optional write-up, linked from the README
 
 **Suggested repo description:** see §1.
 

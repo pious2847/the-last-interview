@@ -118,7 +118,7 @@ an NPC from a chatbot with a costume.
 | Offline script when the daily quota is gone | ✅ working |
 | Voice casting | ⬜ needs a real 71-year-old gravelly voice (`npm run voices`, requires an ElevenLabs key) |
 | Permanent hosted deployment | ✅ deployed; Twilio webhook points at it |
-| Public GitHub repo + license | ⬜ not yet pushed |
+| Public GitHub repo + license | ✅ https://github.com/pious2847/the-last-interview |
 | Demo video | ⬜ not yet recorded |
 
 Both simulated paths pass end to end: the gentle script reaches trust 68 /
