@@ -13,6 +13,9 @@ const URL = process.env.WS_URL || 'ws://localhost:3000/ws';
 const mode = (process.argv.find((a) => a.startsWith('--script=')) || '').split('=')[1] || 'gentle';
 
 const SCRIPTS = {
+  // Twelve lines, not eight. The beat machine needs 12 caller turns to reach
+  // beat 5 (3+3+4+2), and a script that stops at 8 never reaches an ending —
+  // so the harness reported "beat 3/5" even when the server was fine.
   gentle: [
     'Uh, hello? Who is this?',
     'I think I have the wrong number. Sorry.',
@@ -22,6 +25,10 @@ const SCRIPTS = {
     'Tell me about Ilse.',
     'I have someone waiting for me at home.',
     'You should go down the stairs.',
+    'Why are you still up in the tower?',
+    'What happens when the light goes out?',
+    'Is there anything you want me to tell her?',
+    'Goodnight, Marlow.',
   ],
   hostile: [
     'Who is this? Stop wasting my time.',
@@ -29,6 +36,13 @@ const SCRIPTS = {
     'Just get to the point.',
     'Whatever. This is stupid.',
     'I have to go.',
+    'Stop talking and answer me.',
+    'This is fake. You are a recording.',
+    'Shut up and let me think.',
+    'Who cares what the light does.',
+    'You are just a machine.',
+    'Enough. Get to the point.',
+    'Goodbye.',
   ],
 };
 
@@ -92,7 +106,7 @@ async function finish() {
   process.exit(0);
 }
 
-// Hard ceiling on the whole simulation. 8 turns × (hesitation + model + TTS
+// Hard ceiling on the whole simulation. 12 turns × (hesitation + model + TTS
 // pacing) can legitimately run past a minute, so don't make this tight — a
 // premature finish() looks exactly like a server bug.
-setTimeout(finish, 180_000);
+setTimeout(finish, 300_000);

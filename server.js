@@ -11,8 +11,11 @@ import {
   shouldHesitate,
   cleanReply,
   parseMemories,
+  splitMemories,
+  offlineLine,
   MEMORY_PROMPT,
 } from './src/prompt.js';
+import { createLimiter, createTokenGate, parseDuration, retryAfterMs } from './src/ratelimit.js';
 
 const {
   PORT = 3000,
@@ -87,6 +90,78 @@ function buildProviders() {
   return list;
 }
 
+// ── Rate limiting ───────────────────────────────────────────────────────────
+// SIZED TO MEASURED LIMITS, NOT DOCUMENTED ONES.
+//
+// The docs and the API disagree, and the API wins. Read straight off Groq's
+// response headers on this account:
+//
+//   x-ratelimit-limit-requests: 100          x-ratelimit-reset-requests: 7h40m48s
+//   x-ratelimit-limit-tokens:   8000         x-ratelimit-reset-tokens:   4.688s
+//
+// So: 100 requests per HOUR (not 10 per minute), and an 8000-token window that
+// refills in under five seconds. Requests are not the constraint — a 12-turn
+// call spends 12 of its 100. Tokens are.
+//
+// An earlier version of this file assumed 10 RPM and throttled to 3 requests
+// per 20 seconds. That imposed a ~7s penalty per turn for no reason, and every
+// penalty was a caller listening to silence. The hourly limiter below is the
+// real cap; the token gate handles pacing within a call.
+//
+// If you upgrade to a paid tier, raise these and the silence goes away.
+const RPM_LIMIT = num(process.env.LLM_RPM_LIMIT, 100);
+const RPM_WINDOW_MS = num(process.env.LLM_RPM_WINDOW_MS, 3_600_000);
+
+// Memory extraction gets its own bucket. It runs *after* Marlow has started
+// speaking, so it never blocks the caller — and a separate limit stops it from
+// eating the budget the reply needs.
+const MEMORY_RPM_LIMIT = num(process.env.MEMORY_RPM_LIMIT, 60);
+const MEMORY_RPM_WINDOW_MS = num(process.env.MEMORY_RPM_WINDOW_MS, 3_600_000);
+
+// Token pacing. `LLM_TURN_TOKENS` is the measured cost of one turn: system
+// prompt (~900) + history (~1200) + reply (~300). Deliberately generous — if
+// we underestimate we 429, and a 429 costs more than a 300ms wait.
+const TURN_TOKENS = num(process.env.LLM_TURN_TOKENS, 2400);
+const TOKEN_WINDOW = num(process.env.LLM_TOKEN_WINDOW, 8000);
+const TOKEN_WINDOW_MS = num(process.env.LLM_TOKEN_WINDOW_MS, 10_000);
+
+// Memory extraction is a simple extraction job, not a character job — it can
+// run on a much smaller (and cheaper, and faster) model than the one Marlow
+// speaks with. Point this at a small model to cut cost and RPM pressure.
+const MEMORY_MODEL = (process.env.MEMORY_MODEL || '').trim();
+
+const limiter = createLimiter({
+  limit: RPM_LIMIT,
+  windowMs: RPM_WINDOW_MS,
+  name: 'llm',
+});
+
+const memoryLimiter = createLimiter({
+  limit: MEMORY_RPM_LIMIT,
+  windowMs: MEMORY_RPM_WINDOW_MS,
+  name: 'memory',
+});
+
+// When the daily request quota is gone, no amount of waiting helps. Once we
+// learn that, we stop trying the model entirely until the reset — every turn
+// would otherwise burn the full turn budget before timing out to dead air.
+let quotaExhaustedUntil = 0;
+
+// Within a call, tokens — not requests — are what run out. This paces turns
+// against the provider's own remaining-token headers when they're available.
+const tokenGate = createTokenGate({
+  perTurnTokens: TURN_TOKENS,
+  windowTokens: TOKEN_WINDOW,
+  windowMs: TOKEN_WINDOW_MS,
+  name: 'llm-tokens',
+});
+
+console.log(
+  `[llm] rate limit: ${RPM_LIMIT}/${Math.round(RPM_WINDOW_MS / 60000)}min for replies, ` +
+    `${MEMORY_RPM_LIMIT}/${Math.round(MEMORY_RPM_WINDOW_MS / 60000)}min for memory; ` +
+    `token gate ${TURN_TOKENS}/${TOKEN_WINDOW} per ${TOKEN_WINDOW_MS / 1000}s`
+);
+
 const providers = buildProviders();
 if (!providers.length) {
   console.warn('[warn] No LLM provider configured — Marlow will only speak fallback lines.');
@@ -102,9 +177,15 @@ async function chat(messages, opts = {}) {
   const list = opts.single ? providers.slice(0, 1) : providers;
   for (const p of list) {
     try {
+      // Wait for a rate-limit slot before hitting the provider. A 2s wait is
+      // inaudible in context; a 429 that falls through to the canned reply is
+      // not. Memory extraction gets its own bucket so it can't starve a reply.
+      const gate = opts.limiter ?? limiter;
+      await gate.acquire();
+
       const t0 = Date.now();
       const body = {
-        model: p.model,
+        model: opts.model || p.model,
         messages,
         temperature: opts.temperature ?? 0.85,
         max_tokens: opts.maxTokens ?? 220,
@@ -116,11 +197,22 @@ async function chat(messages, opts = {}) {
       const r = await p.client.chat.completions.create(body);
       const ms = Date.now() - t0;
       if (ms > 1200) console.warn(`[llm] ${p.name} slow: ${ms}ms`);
+      // Memory is cheap; only the reply path feeds the token gate, because
+      // only the reply path is pacing against a caller's patience.
       return { content: r.choices?.[0]?.message?.content ?? '', provider: p.name, ms };
     } catch (err) {
       lastErr = err;
       const code = err.status ?? err.code ?? '';
       console.warn(`[llm] ${p.name} failed (${code}): ${String(err.message).slice(0, 120)}`);
+
+      // A rate-limit rejection means we burned the window. Hold the slot and
+      // wait it out rather than immediately burning the next provider too.
+      if (code === 429) {
+        const wait = retryAfterMs(err) ?? 3000;
+        console.warn(`[llm] rate limited — waiting ${wait}ms before failover`);
+        (opts.limiter ?? limiter).record();
+        await new Promise((r) => setTimeout(r, Math.min(wait, 8000)));
+      }
     }
   }
   throw lastErr ?? new Error('no provider available');
@@ -157,7 +249,7 @@ function withTimeout(promise, ms, label) {
  *
  * Returns { text, provider, firstTokenMs }.
  */
-async function streamReply(ws, messages, token) {
+async function streamReply(ws, messages, token, session) {
   let lastErr;
 
   for (const p of providers) {
@@ -168,6 +260,20 @@ async function streamReply(ws, messages, token) {
     let finishReason = '';
 
     try {
+      // If we already learned the daily quota is gone, don't queue at all —
+      // there is nothing to wait for. Fall straight to the offline script.
+      if (quotaExhaustedUntil > Date.now()) break;
+
+      // Two gates, in order of what actually bites:
+      //   1. the hourly request cap — rarely hit, but catastrophic if it is
+      //   2. the token window — hit on every turn of a long call
+      // Waiting here means the caller hears Marlow think; failing here means
+      // the caller hears the canned fallback line, which is the difference
+      // between a character and a system message.
+      await limiter.acquire();
+      const tokenWait = await tokenGate.wait();
+      if (tokenWait > 800) console.log(`[llm] token gate paced ${tokenWait}ms`);
+
       const body = {
         model: p.model,
         messages,
@@ -177,6 +283,10 @@ async function streamReply(ws, messages, token) {
         // truncate the reply mid-sentence.
         max_tokens: 600,
         stream: true,
+        // Without this the stream never reports token usage, and the token
+        // gate is left guessing at the cost of each turn. With it, we get the
+        // exact total_tokens for the request we just made.
+        stream_options: { include_usage: true },
       };
       // Reasoning models (gpt-oss-*) spend the token budget on hidden analysis
       // before emitting a single content delta. At default effort that can eat
@@ -184,7 +294,25 @@ async function streamReply(ws, messages, token) {
       // rejected with a 400 by Groq, so low is the floor.
       if (/gpt-oss/.test(p.model)) body.reasoning_effort = 'low';
 
-      const stream = await p.client.chat.completions.create(body);
+      // withResponse() gives us the raw headers alongside the stream, so the
+      // token gate can pace the *next* turn against what the provider says is
+      // actually left in the window instead of a static guess.
+      const raw = await p.client.chat.completions.create(body).withResponse();
+      const stream = raw.data;
+      const hdrs = raw.response?.headers;
+      tokenGate.observe(hdrs);
+
+      // Requests-left is a *daily* budget on the free tier. When it runs out
+      // there is nothing to wait for, so say so plainly instead of letting the
+      // caller discover it as dead air three turns later.
+      const reqLeft = Number(hdrs?.get?.('x-ratelimit-remaining-requests'));
+      const reqReset = parseDuration(hdrs?.get?.('x-ratelimit-reset-requests'));
+      if (Number.isFinite(reqLeft) && reqLeft <= 3) {
+        console.warn(
+          `[llm] only ${reqLeft} requests left on the daily quota` +
+            (reqReset ? ` (resets in ${Math.round(reqReset / 3600000)}h)` : '')
+        );
+      }
 
       // A half-open connection makes `for await` block forever with no error,
       // which is exactly how a turn disappears with no log. Abort if the stream
@@ -203,6 +331,21 @@ async function streamReply(ws, messages, token) {
       // reply has proven itself viable, then stream freely.
       let committed = false;
 
+      /**
+       * Exactly what the caller heard, in order.
+       *
+       * `full` is the raw model output and is NOT the same thing: it includes
+       * sentences the repetition guard dropped, and can include a half-finished
+       * sentence that never got flushed. When a reply is truncated, storing
+       * `full` in history means the next prompt believes Marlow said things he
+       * never said — and he re-says them, which is the repeat bug wearing a
+       * different hat. History must be the spoken transcript.
+       */
+      let spoken = '';
+
+      /** How many repeated sentences this turn has dropped. See the guard. */
+      let droppedThisTurn = 0;
+
       try {
         for await (const chunk of stream) {
           lastActivity = Date.now();
@@ -214,12 +357,40 @@ async function streamReply(ws, messages, token) {
           const fr = chunk.choices?.[0]?.finish_reason;
           if (fr) finishReason = fr;
 
+          // The usage block arrives on the final chunk, which usually has no
+          // delta. Capture it before the delta guard below.
+          if (chunk.usage) tokenGate.observeUsage(chunk.usage);
+
           const delta = chunk.choices?.[0]?.delta?.content;
           if (!delta) continue;
 
           if (firstTokenMs === null) firstTokenMs = Date.now() - t0;
           full += delta;
           buffer += delta;
+
+          // ── Inline memory tags ──────────────────────────────────────────
+          // The reply call emits memories as "[[m:fact]]" after the spoken
+          // line. Those must never reach TTS. Strip complete tags as they
+          // arrive; if a tag is still open, hold the buffer until it closes
+          // rather than letting half of it slip into the audio.
+          const openTag = buffer.indexOf('[[m:');
+          if (openTag !== -1) {
+            const closeTag = buffer.indexOf(']]', openTag);
+            if (closeTag === -1) {
+              // Tag still open — hold this text until it completes.
+              continue;
+            }
+            const fact = buffer.slice(openTag + 4, closeTag).trim();
+            if (fact) {
+              for (const m of fact.split(';')) {
+                const clean = m.trim();
+                if (clean && clean.length <= 120) session?.remember(clean);
+              }
+            }
+            buffer = buffer.slice(0, openTag) + buffer.slice(closeTag + 2);
+          }
+          // Any stray marker the model invented, e.g. "[[memory: ...]]".
+          buffer = buffer.replace(/\[\[[^\]]{0,120}\]\]/g, '');
 
           // flush on sentence end, or if the buffer is getting long.
           // A trailing "—" is a trail-off, not a sentence boundary: flushing on it
@@ -228,8 +399,36 @@ async function streamReply(ws, messages, token) {
           if (m) {
             const sentence = cleanReply(m[1]);
             buffer = buffer.slice(m[1].length);
+
+            // Repetition guard. Small models loop, and a repeated line is the
+            // most obvious tell that this isn't a person. Two checks: an exact
+            // repeat of a question already asked, and a near-repeat of any
+            // sentence already spoken.
+            //
+            // Both are *soft*: the first repeat in a turn is dropped, but if
+            // the model's whole reply is a repeat, dropping every sentence
+            // leaves the caller in silence — which is a worse failure than the
+            // repetition. Past `droppedThisTurn` of 2, let it through.
+            const repeatQ = session?.repeatsEarlierQuestion(sentence);
+            const repeatP = !repeatQ && session?.repeatsEarlierPhrase(sentence);
+            if ((repeatQ || repeatP) && droppedThisTurn < 2) {
+              droppedThisTurn += 1;
+              console.warn(
+                `[llm] dropped repeated ${repeatQ ? 'question' : 'line'}: ${sentence.slice(0, 70)}`
+              );
+              continue;
+            }
+            if (repeatQ || repeatP) {
+              // We already dropped two; the model has nothing new. Say this
+              // one anyway rather than leave dead air, and nudge the prompt on
+              // the next turn so it stops looping.
+              console.warn(`[llm] accepting repeat to avoid silence: ${sentence.slice(0, 60)}`);
+              session.nudge = 'Your last reply repeated yourself. Say something new.';
+            }
+
             if (speakable(sentence) && (committed || (committed = true))) {
               sendText(ws, sentence + ' ', false);
+              spoken += sentence + ' ';
             }
           } else if (buffer.length > 140) {
             // Too long to hold for a full stop. Break at the last comma so TTS
@@ -240,6 +439,7 @@ async function streamReply(ws, messages, token) {
             buffer = buffer.slice(at);
             if (speakable(sentence) && (committed || (committed = true))) {
               sendText(ws, sentence + ' ', false);
+              spoken += sentence + ' ';
             }
           }
         }
@@ -247,9 +447,15 @@ async function streamReply(ws, messages, token) {
         clearInterval(stallTimer);
       }
 
-      // anything left in the buffer
-      const tail = cleanReply(buffer);
-      if (speakable(tail)) sendText(ws, tail, false);
+      // anything left in the buffer. If a memory tag was still open when the
+      // stream ended, cut it at the "[[m:" — otherwise Marlow reads the marker
+      // out loud, which is the worst possible failure for a character.
+      const tailRaw = buffer.replace(/\[\[[^\]]*$/, '');
+      const tail = cleanReply(tailRaw);
+      if (speakable(tail)) {
+        sendText(ws, tail, false);
+        spoken += tail + ' ';
+      }
 
       const ms = Date.now() - t0;
       if (firstTokenMs > 1200) console.warn(`[llm] ${p.name} slow first token: ${firstTokenMs}ms`);
@@ -258,7 +464,7 @@ async function streamReply(ws, messages, token) {
       // If we haven't spoken a word yet it's safe to try the next provider — but
       // do NOT emit last:true before retrying, or the client thinks the turn is
       // over and waits for audio that never comes.
-      const text = cleanReply(full);
+      const { text } = splitMemories(cleanReply(full));
       const unusable = !speakable(text) || finishReason === 'length';
       if (unusable && !committed) {
         console.warn(
@@ -271,7 +477,10 @@ async function streamReply(ws, messages, token) {
         console.warn(`[llm] ${p.name} truncated after speaking — keeping partial`);
       }
       sendText(ws, '', true);
-      return { text, provider: p.name, firstTokenMs, ms };
+      // Return the transcript, not the raw stream. They diverge exactly when
+      // the repetition guard dropped a sentence or the reply was cut short.
+      const heard = splitMemories(spoken).text;
+      return { text: heard || text, provider: p.name, firstTokenMs, ms };
     } catch (err) {
       lastErr = err;
       // If we already spoke part of this reply, do NOT retry — the caller would
@@ -279,16 +488,71 @@ async function streamReply(ws, messages, token) {
       if (full.length > 0) {
         console.warn(`[llm] ${p.name} broke mid-stream after ${full.length} chars: ${err.message}`);
         sendText(ws, '', true);
-        return { text: cleanReply(full), provider: p.name, firstTokenMs, partial: true };
+        return {
+          text: splitMemories(spoken).text || cleanReply(full),
+          provider: p.name,
+          firstTokenMs,
+          partial: true,
+        };
       }
       const code = err.status ?? err.code ?? '';
       console.warn(`[llm] ${p.name} failed (${code}): ${String(err.message).slice(0, 120)}`);
+
+      // Rate limited. The right response depends entirely on WHICH limit.
+      //
+      //   tokens  — refills in seconds. Wait the deficit out; the caller hears
+      //             Marlow think for a moment and the call continues.
+      //   requests — a DAILY budget on the free tier. Waiting is pointless:
+      //             the reset is hours away. Blocking on it parks the call for
+      //             the whole turn budget and then times out to dead air, so
+      //             on a request-limit 429 we do not wait at all. We fall
+      //             through to the offline script (see below) and let the
+      //             call finish as a character rather than die as an error.
+      if (code === 429) {
+        limiter.record();
+
+        const hdrs = err.headers ?? err.response?.headers;
+        const wait = retryAfterMs(err) ?? 0;
+        const isDailyQuota = wait > 60_000;
+
+        if (isDailyQuota) {
+          console.warn(
+            `[llm] daily request quota exhausted (resets in ${Math.round(wait / 60000)}min) — ` +
+              'not waiting; switching to the offline script'
+          );
+          quotaExhaustedUntil = Date.now() + wait;
+          break;
+        }
+
+        console.warn(`[llm] rate limited — waiting ${wait || 1500}ms before failover`);
+        await new Promise((r) => setTimeout(r, wait || 1500));
+      }
     }
   }
 
   // Every provider failed or produced nothing. Never leave the caller in dead
   // air: say one plain line and close the turn properly.
+  //
+  // If the daily quota is gone, this is not a transient error — it will fail
+  // for every remaining turn of the call. So rather than bark "...Aye." twelve
+  // times, hand off to the offline script: short, in-character lines with no
+  // LLM behind them. The call survives, keeps its shape, and still ends on a
+  // trust-gated ending instead of a string of identical apologies.
   console.warn('[llm] no provider produced a usable reply:', lastErr?.message ?? 'empty output');
+
+  if (quotaExhaustedUntil > Date.now()) {
+    // Per-beat, monotonic cursor. turnsInBeat resets when the beat advances,
+    // which made the offline script repeat its opening line across a beat
+    // boundary; a single global counter would instead skip the start of a
+    // later beat.
+    const key = session.beat;
+    const at = (session.offlineCursor[key] = (session.offlineCursor[key] ?? -1) + 1);
+    const offline = offlineLine(session.beat, session.ending(), at);
+    sendText(ws, offline, false);
+    sendText(ws, '', true);
+    return { text: offline, provider: 'offline-script', firstTokenMs: null, fallback: true };
+  }
+
   sendText(ws, '...Aye.', false);
   sendText(ws, '', true);
   return { text: '...Aye.', provider: 'fallback', firstTokenMs: null, fallback: true };
@@ -296,11 +560,30 @@ async function streamReply(ws, messages, token) {
 
 /**
  * Pull durable facts out of what the caller just said.
- * Runs after Marlow has already started speaking, so latency is free.
- * Failures are silent — memory is a bonus, never a requirement.
+ *
+ * This used to be a second LLM call per turn. On Groq's free tier — 7
+ * requests per minute — that made long calls impossible: an 8-turn call
+ * wanted 16 requests and every turn after the third stalled.
+ *
+ * Memories now ride along with the reply itself, appended as "[[m:fact]]"
+ * and stripped from the audio as it streams past. This function is the
+ * fallback path for when that inline marker doesn't appear — it costs a
+ * request, so it only runs when the inline extraction found nothing AND the
+ * utterance looks like it carries a fact.
  */
 async function extractMemories(session, utterance) {
   if (!utterance || utterance.length < 12) return;
+
+  // Cheap pre-filter: if there's no third-person noun and no possessive, there
+  // is almost certainly no durable fact in here. Saves a request on most turns.
+  const mightContainFact =
+    /\b(my|mine|our|ours)\b/i.test(utterance) ||
+    /\b(he|she|they|his|her|their)\b/i.test(utterance) ||
+    /\b(name|job|works?|lives?|father|mother|wife|husband|son|daughter|brother|sister|died|lost|from|in \d{4})\b/i.test(
+      utterance
+    );
+  if (!mightContainFact) return;
+
   try {
     // No response_format here. Groq's json_object mode rejects prompts it can't
     // satisfy with a 400, and the fallback chain then hammers a provider with no
@@ -310,7 +593,7 @@ async function extractMemories(session, utterance) {
         { role: 'system', content: MEMORY_PROMPT },
         { role: 'user', content: utterance },
       ],
-      { temperature: 0.1, maxTokens: 160, single: true }
+      { temperature: 0.1, maxTokens: 160, single: true, model: MEMORY_MODEL, limiter: memoryLimiter }
     );
     for (const m of parseMemories(content)) session.remember(m);
   } catch {
@@ -514,13 +797,26 @@ wss.on('connection', (ws) => {
 
 async function handleUtterance(ws, session, utterance) {
   const started = Date.now();
+  // The turn budget must be longer than the worst-case rate-limit wait plus a
+  // healthy model turn — otherwise the watchdog fires while we're still
+  // queueing for a slot, the caller hears "Sorry. Lost my thread there", and
+  // then the real reply arrives and talks over it.
+  //
+  // Derived from the token gate rather than the request window: with a 100/hr
+  // cap the request window is an hour long, and using that as the budget would
+  // leave a caller in dead air for ten minutes before we gave up. The token
+  // gate is the gate that actually fires, so budget for two of its cycles.
+  const turnBudget = num(process.env.TURN_BUDGET_MS, TOKEN_WINDOW_MS * 2 + 15_000);
   try {
-    // 18s is longer than any healthy turn (hesitation + model + first audio)
-    // and shorter than a caller's patience.
-    await withTimeout(runTurn(ws, session, utterance), 18_000, 'turn');
+    await withTimeout(runTurn(ws, session, utterance), turnBudget, 'turn');
   } catch (err) {
     // A turn must never take the call down, and must never leave dead air.
     console.error(`[turn] failed after ${Date.now() - started}ms:`, err?.message ?? err);
+
+    // Abort the in-flight turn so a late reply can't speak over the fallback.
+    const t = session.activeToken;
+    if (t) t.aborted = true;
+
     try {
       sendText(ws, '...Sorry. Lost my thread there.', false);
       sendText(ws, '', true);
@@ -562,9 +858,12 @@ async function runTurn(ws, session, utterance) {
 
   let reply = '';
   let lastProvider = 'none';
+  // Snapshot the logbook length so we can tell whether the inline memory tags
+  // produced anything this turn.
+  const beforeLogbookLength = session.logbook.length;
 
   try {
-    const r = await streamReply(ws, messages, token);
+    const r = await streamReply(ws, messages, token, session);
     reply = r.text;
     lastProvider = `${r.provider} ${r.firstTokenMs ?? '?'}ms`;
   } catch (err) {
@@ -581,12 +880,23 @@ async function runTurn(ws, session, utterance) {
     return;
   }
 
+  // `reply` is the concatenation of raw deltas, so any trailing "[[m:fact]]"
+  // survives here even though the stream loop already stripped it from audio.
+  // Strip again before it reaches history, or the "ALREADY SAID" block in the
+  // next prompt and the transcript both fill up with markers.
+  reply = splitMemories(reply).text || reply.replace(/\[\[[^\]]{0,120}\]\]/g, '').trim();
+
   session.addTurn('assistant', reply);
   token.done = true;
   session.lastSpeechAt = Date.now(); // caller's quiet clock starts now, not at pickup
 
-  // fire-and-forget: the caller is already hearing Marlow, so this costs nothing
-  extractMemories(session, utterance).catch(() => {});
+  // The reply call already carries memories inline (as "[[m:fact]]" tags,
+  // stripped from the audio as it streams). Only spend a second request when
+  // that produced nothing AND the caller seems to have shared something —
+  // on a 7-RPM tier every request counts.
+  if (session.logbook.length === beforeLogbookLength) {
+    extractMemories(session, utterance).catch(() => {});
+  }
 
   console.log(
     `[turn ${session.turnCount}] beat ${session.beat} trust ${session.trust} [${lastProvider}] :: ${reply}`

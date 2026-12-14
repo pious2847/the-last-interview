@@ -110,14 +110,20 @@ export function composeSystemPrompt(session) {
   // Models with a short memory loop their last line back at the caller. Naming
   // the exact lines Marlow already used is far more effective than telling him
   // "don't repeat yourself".
+  //
+  // The window is 6, not 3: with only 3, a question Marlow asked two turns ago
+  // slips back in and he asks it again verbatim, which reads as a broken
+  // recording rather than a person circling back.
   const recent = session.history
     .filter((h) => h.role === 'assistant')
-    .slice(-3)
+    .slice(-6)
     .map((h) => `- ${h.content}`);
   if (recent.length) {
     parts.push(
       `YOU HAVE ALREADY SAID THESE. Do not say them again, in whole or in part. ` +
-        `Move the conversation forward — react to what the caller just said:\n` +
+        `In particular, do not ask a question you have already asked, and do not ` +
+        `reuse a phrase you have already used. Move the conversation forward — ` +
+        `react to what the caller just said:\n` +
         recent.join('\n')
     );
   }
@@ -133,6 +139,19 @@ export function composeSystemPrompt(session) {
     parts.push(
       'The caller is the only other person awake. You may let a little warmth through, but never sentimentality.'
     );
+  }
+
+  // The inline memory rule rides along with every turn. It costs a handful of
+  // tokens but saves an entire LLM request per turn, which on a 7-RPM tier is
+  // the difference between a call that works and a call that stalls.
+  parts.push(MEMORY_INLINE_RULE.trim());
+
+  // A one-shot correction from the server. Set when the repetition guard had
+  // to accept a repeated line to avoid silence; cleared here so it never
+  // outlives the turn it was meant for.
+  if (session.nudge) {
+    parts.push(`CORRECTION: ${session.nudge}`);
+    session.nudge = '';
   }
 
   return parts.join('\n\n');
@@ -226,9 +245,71 @@ export function shouldHesitate(utterance) {
 }
 
 // ── Memory extraction ───────────────────────────────────────────────────────
-// Kept separate from the reply call. Asking one model to be Marlow AND emit
-// structured JSON at once makes it drop character exactly when the drama peaks —
-// which is the worst possible moment to fail. Two cheap calls beat one brittle one.
+// Groq's free tier allows 7 requests/minute. An 8-turn call needs one request
+// per turn just for the reply, so there is no budget left for a second call
+// per turn to pull memories out.
+//
+// Instead, the reply call emits the memories inline, after the spoken line:
+//
+//   "I still set two cups out. [[m:father was a sailor]]"
+//
+// The spoken part is everything before the marker; the tagged part is stripped
+// before it reaches TTS. If the model drops the marker, we lose a memory but
+// the call is unaffected. That ordering matters: the reply comes first, so a
+// model that breaks format still delivers the line the caller is waiting for.
+//
+// The old approach — a separate extraction call — cost a second request per
+// turn and made long calls impossible on the free tier.
+
+export const MEMORY_MARKER = /\[\[m:([^\]]*)\]\]/;
+
+/** Strip inline memory tags from a reply and return the memories alongside. */
+export function splitMemories(raw) {
+  if (!raw) return { text: '', memories: [] };
+  const memories = [];
+  // Global, not single: a model that emits two tags in one reply would
+  // otherwise leave the second one in the text and Marlow would read it out.
+  const text = String(raw).replace(/\[\[m:([^\]]*)\]\]/g, (_, m) => {
+    const clean = String(m).trim();
+    if (clean) memories.push(clean);
+    return '';
+  });
+  // Any other bracketed marker the model invented, e.g. "[[memory: ...]]".
+  return {
+    text: text
+      .replace(/\[\[[^\]]{0,120}\]\]/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim(),
+    memories,
+  };
+}
+
+/**
+ * The instruction that rides along with the system prompt. Kept short — every
+ * token in the prompt is latency and tokens against the rate limit.
+ *
+ * The first version of this rule made Marlow answer the caller with a memory
+ * that wasn't his: the caller said "my father was a sailor", and Marlow
+ * replied "I love Ilse. I still set two cups out..." — a memory line spoken
+ * out of turn. The rule now states the tag is bookkeeping, not dialogue, and
+ * that it goes on its own line after the spoken answer.
+ */
+export const MEMORY_INLINE_RULE = `
+
+MEMORY (optional, silent bookkeeping — NOT dialogue): If the caller just
+revealed a lasting fact about THEMSELVES — their name, a job, a place, a
+person, a loss — record it for later by adding a tag on its own line AFTER
+your spoken reply:
+
+Caller: "my father was a sailor"
+You: "Two cups out, still, every night."
+[[m:caller's father was a sailor]]
+
+Rules for the tag:
+- It is never spoken. It is not part of your answer.
+- It records what the CALLER said, never what Marlow said.
+- Only for facts about the caller. Not opinions, not small talk.
+- At most one tag per turn. Omit it entirely if nothing qualifies.`;
 
 export const MEMORY_PROMPT = `Extract lasting personal facts the caller revealed about themselves.
 
@@ -319,4 +400,78 @@ export function parseMemories(raw) {
     }
     return [];
   }
+}
+
+// ── Offline script ──────────────────────────────────────────────────────────
+//
+// When the model is unreachable — daily quota gone, provider down, no key at
+// all — the call must still be a call. These lines are hand-written for each
+// beat and ending, spoken in order, with no LLM behind them.
+//
+// The point is not to fake intelligence. It is that "...Aye." twelve times in a
+// row is a system message wearing a costume, while three or four lines of
+// Marlow's own voice keep the fiction intact long enough for the ending to
+// land. On a 100-request daily free tier this path is not hypothetical.
+const OFFLINE = {
+  1: [
+    'Aye. The line is poor tonight, but I hear you.',
+    'You are calling the Bellweather light.',
+    'I have been keeping it since eighty-six.',
+    'Did you see a ship pass? It should have logged at two bells.',
+  ],
+  2: [
+    'No. I do not think so.',
+    'The date is the date. I have the logbook open in front of me.',
+    'The light is all that matters. It turns every thirty seconds.',
+    'You hear the gears? That is the only sound out here.',
+  ],
+  3: [
+    'Two cups, still. Every night. One for me, one for her.',
+    'Ilse. She hummed while she washed the logbook covers.',
+    'I say goodnight to the empty chair and then I go back up.',
+    'Do you have someone waiting for you at home?',
+  ],
+  4: [
+    'I am at the top of the stairs now.',
+    'The phone is in my hand.',
+    'Should I go down?',
+  ],
+  5: {
+    gentle: [
+      'Alright. I am going down.',
+      'Stay on the line while I do.',
+      'The stairs are rusted. I can smell the salt from here.',
+      'It is alright.',
+    ],
+    rounds: [
+      'One more round first. That is all.',
+      'The lamp needs trimming. It always needs trimming.',
+      'I will set the phone down now.',
+    ],
+    static: [
+      'I think you have the wrong number.',
+      'Do not call back.',
+      'Goodnight.',
+    ],
+  },
+};
+
+/**
+ * Pick the next line of the offline script for this session.
+ */
+export function offlineLine(beat, ending, index) {
+  // A plain non-negative index. The caller passes turnsInBeat - 1, which is
+  // -1 whenever the beat just advanced this turn (advanceBeat resets the
+  // counter to 0). A negative index looked up lines[-1] and returned
+  // undefined, which became "...Aye." — the exact canned line the offline
+  // script exists to avoid.
+  const i = Math.max(0, Math.floor(Number(index) || 0));
+
+  if (beat >= 5) {
+    const lines = (OFFLINE[5] && OFFLINE[5][ending]) || OFFLINE[5].rounds;
+    return lines[Math.min(i, lines.length - 1)];
+  }
+
+  const b = OFFLINE[beat] || OFFLINE[1];
+  return b[Math.min(i, b.length - 1)];
 }
